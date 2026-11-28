@@ -470,7 +470,8 @@ const runbooksSidebar = {
       collapsed: false,
       items: [
         { type: 'doc', id: 'runbooks/kafka-connect/connector-class-not-found', label: 'Connector class not found' },
-        { type: 'doc', id: 'runbooks/kafka-connect/task-failed-will-not-recover', label: 'Task failed, will not recover' }
+        { type: 'doc', id: 'runbooks/kafka-connect/task-failed-will-not-recover', label: 'Task failed, will not recover' },
+        { type: 'doc', id: 'runbooks/kafka-connect/s3-sink-no-files-small-files', label: 'S3 sink: no files or small files' }
       ]
     },
     {
