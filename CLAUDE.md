@@ -13,6 +13,10 @@ Docusaurus site for olake.io (docs, blog, `/compare`, `/learn`, customer stories
 
 Local checks are `npm run lint:content`, `npm run typecheck` and a `CI=true` build. Commit and push only when asked.
 
+## Blog list order
+
+The `/blog/` list opens with the 9 newest engineering posts (page 1 and half of page 2, at 6 per page). All other posts, SEO posts included, follow by date (`src/plugins/blog-plugin.js`). Every SEO-driven post in `blog/` (alternatives, versus, keyword guides) gets `seo_post: true` in its front matter, or it counts as engineering and can land among those 9. Tag, author and archive pages, the RSS feed and prev/next links stay in plain date order.
+
 ## Integration ("X to Y") pages: docs/integrations/
 
 One page per (source, query engine) pair, each backed by a pipeline that was actually run. The data layer and shared blocks keep the pages consistent; the page itself holds only what is unique to the pair.

@@ -77,6 +77,35 @@ function slimListRoute(route, listModules) {
   }
 }
 
+// Blog instances whose list pages open with the newest ENGINEERING_FIRST_COUNT engineering posts, so new
+// SEO posts do not push them down. With 6 posts per page they fill page 1 and half of page 2. A post is an SEO post when its front matter has `seo_post: true`; every other post
+// counts as engineering. All remaining posts follow by date, each post listed once. Tag,
+// author and archive pages, the RSS feed and prev/next links keep the plain date order.
+const INSTANCES_ENGINEERING_FIRST = new Set(['olake-blog'])
+const ENGINEERING_FIRST_COUNT = 9
+
+const isSeoPost = (post) => Boolean(post.metadata.frontMatter && post.metadata.frontMatter.seo_post)
+
+/** Listed posts with the newest `count` engineering posts moved to the front; the rest stay by date. */
+function engineeringFirst(listed, count) {
+  const first = new Set(listed.filter((p) => !isSeoPost(p)).slice(0, count))
+  return [...first, ...listed.filter((p) => !first.has(p))]
+}
+
+/** The list route with its items taken from its page of `ordered`, in the plugin's item shape. */
+function withListPage(route, ordered) {
+  const { page, postsPerPage } = route.props.metadata
+  return {
+    ...route,
+    modules: {
+      ...route.modules,
+      items: ordered.slice((page - 1) * postsPerPage, page * postsPerPage).map((post) => ({
+        content: { __import: true, path: post.metadata.source, query: { truncated: true } }
+      }))
+    }
+  }
+}
+
 const RELATED_COUNT = 3
 const RELATED_DESCRIPTION_MAX = 200
 
@@ -121,6 +150,7 @@ function pickRelated(post, candidates) {
 async function blogPluginExtended(context, options) {
   const blogPluginInstance = await defaultBlogPlugin(context, options)
   const hideEmptyAuthors = INSTANCES_HIDING_EMPTY_AUTHORS.has(options.id)
+  const putEngineeringFirst = INSTANCES_ENGINEERING_FIRST.has(options.id)
 
   return {
     ...blogPluginInstance,
@@ -174,6 +204,10 @@ async function blogPluginExtended(context, options) {
             // Post routes carry both `content` and `sidebar` modules
             if (route.modules && route.modules.content && relatedModules.has(route.path)) {
               route = { ...route, modules: { ...route.modules, related: relatedModules.get(route.path) } }
+            }
+            // The list pages (not the tag or author pages, which use other components)
+            if (putEngineeringFirst && route.component === options.blogListComponent) {
+              route = withListPage(route, engineeringFirst(listed, ENGINEERING_FIRST_COUNT))
             }
             if (hideEmptyAuthors) {
               const props = route.props || {}
