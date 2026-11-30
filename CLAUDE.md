@@ -15,7 +15,7 @@ Local checks are `npm run lint:content`, `npm run typecheck` and a `CI=true` bui
 
 ## Blog list order
 
-The `/blog/` list opens with the 9 newest engineering posts (page 1 and half of page 2, at 6 per page). All other posts, SEO posts included, follow by date (`src/plugins/blog-plugin.js`). Every SEO-driven post in `blog/` (alternatives, versus, keyword guides) gets `seo_post: true` in its front matter, or it counts as engineering and can land among those 9. Tag, author and archive pages, the RSS feed and prev/next links stay in plain date order.
+A post in `blog/` with `promote: true` in its front matter is pinned to page 1 of `/blog/`, whatever its date (`src/plugins/blog-plugin.js`). Page 1 holds 6 posts, so at most 6 are pinned: with more, the newest 6 are and the build warns, so remove the flag from one post when promoting another. All other posts follow by date. Tag, author and archive pages, the RSS feed and prev/next links stay in plain date order.
 
 ## Integration ("X to Y") pages: docs/integrations/
 

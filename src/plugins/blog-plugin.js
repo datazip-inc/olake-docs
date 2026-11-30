@@ -77,18 +77,32 @@ function slimListRoute(route, listModules) {
   }
 }
 
-// Blog instances whose list pages open with the newest ENGINEERING_FIRST_COUNT engineering posts, so new
-// SEO posts do not push them down. With 6 posts per page they fill page 1 and half of page 2. A post is an SEO post when its front matter has `seo_post: true`; every other post
-// counts as engineering. All remaining posts follow by date, each post listed once. Tag,
-// author and archive pages, the RSS feed and prev/next links keep the plain date order.
-const INSTANCES_ENGINEERING_FIRST = new Set(['olake-blog'])
-const ENGINEERING_FIRST_COUNT = 9
+// Blog instances where a post with `promote: true` in its front matter is pinned to the first list page
+// (/blog/), whatever its date. Promoted posts come first, newest first; all other posts follow by date,
+// each post listed once. At most MAX_PROMOTED (one list page) are pinned: with more, the newest are, and
+// the build warns. Tag, author and archive pages, the RSS feed and prev/next links keep date order.
+const INSTANCES_WITH_PROMOTED_POSTS = new Set(['olake-blog'])
+const MAX_PROMOTED = 6
 
-const isSeoPost = (post) => Boolean(post.metadata.frontMatter && post.metadata.frontMatter.seo_post)
+/** True for `promote: true`. Any other value than true or false (e.g. "true" in quotes) fails the build. */
+function isPromoted(post) {
+  const { promote } = post.metadata.frontMatter
+  if (promote !== undefined && typeof promote !== 'boolean') {
+    throw new Error(`${post.metadata.source}: front matter "promote" must be true or false, without quotes`)
+  }
+  return promote === true
+}
 
-/** Listed posts with the newest `count` engineering posts moved to the front; the rest stay by date. */
-function engineeringFirst(listed, count) {
-  const first = new Set(listed.filter((p) => !isSeoPost(p)).slice(0, count))
+/** Listed posts with the newest MAX_PROMOTED promoted posts moved to the front; the rest stay by date. */
+function promotedFirst(listed) {
+  const promoted = listed.filter(isPromoted)
+  if (promoted.length > MAX_PROMOTED) {
+    const extra = promoted.slice(MAX_PROMOTED).map((p) => p.metadata.source)
+    console.warn(
+      `[blog-plugin] ${promoted.length} posts are promoted, only the newest ${MAX_PROMOTED} are pinned. Not pinned: ${extra.join(', ')}`
+    )
+  }
+  const first = new Set(promoted.slice(0, MAX_PROMOTED))
   return [...first, ...listed.filter((p) => !first.has(p))]
 }
 
@@ -150,7 +164,7 @@ function pickRelated(post, candidates) {
 async function blogPluginExtended(context, options) {
   const blogPluginInstance = await defaultBlogPlugin(context, options)
   const hideEmptyAuthors = INSTANCES_HIDING_EMPTY_AUTHORS.has(options.id)
-  const putEngineeringFirst = INSTANCES_ENGINEERING_FIRST.has(options.id)
+  const pinPromoted = INSTANCES_WITH_PROMOTED_POSTS.has(options.id)
 
   return {
     ...blogPluginInstance,
@@ -196,6 +210,8 @@ async function blogPluginExtended(context, options) {
         tagPermalinks: Object.values(params.content.blogTags || {}).map((tag) => tag.permalink)
       })
 
+      const listOrder = pinPromoted ? promotedFirst(listed) : listed
+
       return blogPluginInstance.contentLoaded({
         ...params,
         actions: {
@@ -206,8 +222,8 @@ async function blogPluginExtended(context, options) {
               route = { ...route, modules: { ...route.modules, related: relatedModules.get(route.path) } }
             }
             // The list pages (not the tag or author pages, which use other components)
-            if (putEngineeringFirst && route.component === options.blogListComponent) {
-              route = withListPage(route, engineeringFirst(listed, ENGINEERING_FIRST_COUNT))
+            if (pinPromoted && route.component === options.blogListComponent) {
+              route = withListPage(route, listOrder)
             }
             if (hideEmptyAuthors) {
               const props = route.props || {}
