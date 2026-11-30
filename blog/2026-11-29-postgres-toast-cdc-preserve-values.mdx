@@ -1,0 +1,251 @@
+---
+slug: postgres-toast-cdc-preserve-values
+title: "PostgreSQL TOAST in CDC: Keep Unchanged Values"
+description: "Learn what PostgreSQL TOAST is, why CDC loses unchanged TOAST values on UPDATE, and how OLake Go keeps them in Iceberg with Preserve TOAST Values."
+date: 2026-11-29
+authors: [nayan]
+tags: [postgres, cdc, iceberg, olake]
+image: /img/blog/cover/postgres-toast-cdc-preserve-values-cover.webp
+draft: true
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+{/* PLACEHOLDER (cover image). Add the file, then replace this comment with:
+![PostgreSQL TOAST in CDC: Keep Unchanged Values cover](/img/blog/cover/postgres-toast-cdc-preserve-values-cover.webp) */}
+
+## What Is TOAST in PostgreSQL?
+
+If you use PostgreSQL, you've probably handed it some big values without a second thought. A product description that runs for pages, a JSON document with a customer's whole profile, an invoice PDF in a `bytea` column. You insert it, you read it back, and it comes back whole every time.
+
+What you may never have looked at is how PostgreSQL pulls that off. Every row has to fit on a single page, usually 8 kB, and a row can't spill over onto the next one. So when a row gets too wide, PostgreSQL quietly compresses its big values and, if that isn't enough, slices them into chunks that live in a separate table, leaving only a small pointer in the row.
+
+That trick is called TOAST, short for The Oversized-Attribute Storage Technique ([PostgreSQL TOAST documentation](https://www.postgresql.org/docs/current/storage-toast.html)), and it comes with a bonus most people never notice. When you update a row and leave the big value alone, PostgreSQL doesn't write that value again. It keeps the pointer and moves on, so updating a wide row stays cheap.
+
+```mermaid
+flowchart LR
+    R["Main table row<br/>id, status<br/>conversation: TOAST pointer"] -->|"chunk_id"| T["TOAST table<br/>pg_toast.pg_toast_(table OID)"]
+    T --> C0["chunk_seq 0<br/>about 2,000 bytes"]
+    T --> C1["chunk_seq 1<br/>about 2,000 bytes"]
+    T --> C2["chunk_seq 2<br/>rest of the value"]
+```
+
+As long as your data stays in PostgreSQL, that bonus is pure upside. Then you start streaming the table into a lakehouse.
+
+Picture a `support_tickets` table with a small `status` column and a large `conversation` column that holds the whole thread. A support agent closes a ticket, so `status` changes from `open` to `closed` and nothing else does. Your change data capture (CDC) pipeline picks the change up from PostgreSQL's write-ahead log (WAL) and writes it to an Apache Iceberg table.
+
+The next morning, someone queries the Iceberg table to review yesterday's closed tickets. The `status` column says `closed`, as it should, but the `conversation` column, which held the whole thread the day before, doesn't have it anymore. What's there instead depends on the CDC tool that read the change.
+
+Nothing went wrong in PostgreSQL. The thread is still there, and a query on `support_tickets` returns it in full. PostgreSQL left it out of the change it sent, because the value hadn't changed, so your pipeline never received it.
+
+In this post, we'll look at why the thread goes missing and how OLake Go handles it.
+
+## Why PostgreSQL Uses TOAST
+
+TOAST does three things for you, and you get all of them without asking.
+
+- It lets PostgreSQL store values far larger than a page while keeping the main table compact. The row holds a pointer, so queries that never read the large column don't have to load it.
+- It saves space through compression. Values that compress small enough stay inside the row, and only the rest move to the TOAST table.
+- It makes updates cheaper, and this is the part that matters for our ticket. In the words of the PostgreSQL documentation, "an UPDATE of a row with out-of-line values incurs no TOAST costs if none of the out-of-line values change." Keep that sentence in mind, because it's the reason the thread went missing.
+
+### TOAST storage strategies
+
+How far PostgreSQL goes with a value depends on the column. Each TOAST-able column has a storage strategy that decides whether its values may be compressed, moved out of line, or both.
+
+| Strategy | Compression | Out-of-line storage | Notes |
+| --- | --- | --- | --- |
+| `PLAIN` | No | No | The only strategy for types that cannot be TOASTed |
+| `MAIN` | Yes | Only as a last resort | Used when the row cannot fit on a page any other way |
+| `EXTERNAL` | No | Yes | Faster substring operations on `text` and `bytea`, at the cost of more space |
+| `EXTENDED` | Yes | Yes | The default for most TOAST-able types. Compression is tried first |
+
+To change a column's strategy, for example to keep the ticket thread out of line without compressing it:
+
+```sql
+ALTER TABLE support_tickets ALTER COLUMN conversation SET STORAGE EXTERNAL;
+```
+
+The compression method is set per column, either `pglz` or `lz4`. `lz4` needs a PostgreSQL build with `--with-lz4`.
+
+```sql
+ALTER TABLE support_tickets ALTER COLUMN conversation SET COMPRESSION lz4;
+```
+
+A column with no compression method of its own uses the `default_toast_compression` setting. To check it and change it for the current session:
+
+```sql
+SHOW default_toast_compression;
+SET default_toast_compression = 'lz4';
+```
+
+Neither `ALTER TABLE` command rewrites the table. They apply to values written after the change, and existing values keep their current storage and compression until they are written again ([ALTER TABLE documentation](https://www.postgresql.org/docs/current/sql-altertable.html)).
+
+## Why Unchanged TOAST Values Go Missing in CDC
+
+Now we can replay what happened when the support agent closed the ticket.
+
+Logical replication reads row changes from the WAL and hands them to an output plugin, such as `pgoutput`, the one built into PostgreSQL. The plugin turns each change into the message your CDC tool receives. When the agent closed the ticket, the `UPDATE` didn't touch `conversation`, so PostgreSQL didn't write the thread again.
+
+So for that column, `pgoutput` had nothing to send but a single byte: `u`. It tells your CDC tool that the value is TOASTed, that it hasn't changed, and that it isn't included in this message.
+
+Whether the consumer can still recover the value depends on the table's replica identity. The replica identity decides which old column values PostgreSQL writes to the WAL for each `UPDATE` and `DELETE`.
+
+| Replica identity | Old values written to the WAL | Unchanged TOAST column in an `UPDATE` |
+| --- | --- | --- |
+| `DEFAULT` | The primary key columns | Not sent |
+| `USING INDEX` | The columns of the named unique index | Not sent, unless the column is part of that index |
+| `FULL` | Every column of the row | Sent in the old row |
+| `NOTHING` | None | `UPDATE` and `DELETE` fail on a table published for them |
+
+Unless you change it, every table you create uses `DEFAULT`. There's a catch for tables without a primary key: under `DEFAULT` they have nothing to identify a row by, so they behave like `NOTHING`. If such a table is in a publication that replicates updates and deletes, PostgreSQL refuses to run an `UPDATE` or `DELETE` on it.
+
+That's exactly what happened to the ticket. `support_tickets` uses the default replica identity, so the `UPDATE` that changed only `status` arrived with `conversation` left out. Nothing is lost in PostgreSQL itself, because the value is still in the TOAST table: it's missing only from the change event.
+
+### Every WAL-based CDC tool sees this
+
+This is a PostgreSQL behaviour, not a limit of one tool. Every CDC tool that reads the WAL gets the same change event and has to decide what to write in that column. Debezium, for example, writes the placeholder `__debezium_unavailable_value` in that case, set by its `unavailable.value.placeholder` property.
+
+## What OLake Go Writes by Default
+
+So what lands in the `conversation` column when the pipeline is OLake Go?
+
+OLake Go reads changes through `pgoutput`. When a column arrives marked as an unchanged TOAST value and the WAL holds no old value for it, OLake Go writes the string `__olake_unavailable_value__` in that column.
+
+If the table uses `REPLICA IDENTITY FULL`, OLake Go takes the value from the old row in the WAL instead, so no placeholder is written. For every other table, OLake Go logs a warning when it first sees the table in the change stream, saying its replica identity is not `FULL` and unchanged TOAST values may be lost.
+
+In the Iceberg table, the placeholder then replaces the real value in the current version of the row. A query on that column returns `__olake_unavailable_value__`, not the thread that is still stored in PostgreSQL, so that's the string the morning query finds in `conversation`.
+
+## Two Ways to Keep Unchanged TOAST Values
+
+### 1. REPLICA IDENTITY FULL
+
+With `FULL`, PostgreSQL writes every column of the old row to the WAL for each `UPDATE` and `DELETE`. The unchanged thread then travels with the change, and your CDC tool can take it from the old row. Run this on each affected table:
+
+```sql
+ALTER TABLE support_tickets REPLICA IDENTITY FULL;
+```
+
+Its downsides:
+
+- Every `UPDATE` and `DELETE` writes the whole old row to the WAL, large values included.
+- It changes your production database, and needs `ALTER TABLE` rights on each table.
+
+### 2. Preserve TOAST Values
+
+Preserve TOAST Values needs no change on the database. When PostgreSQL leaves a value out, OLake Go reads the row's previous value from the Iceberg table and writes that instead. That makes it the fit when you cannot alter source tables, or when the extra WAL from `FULL` is too costly on a busy table.
+
+Its downsides:
+
+- Updates that left a value out may need a read from the Iceberg table, so syncs take little longer.
+- It works only in Upsert mode with positional deletes or deletion vectors.
+
+## How Preserve TOAST Values Works
+
+The second option rests on one observation: your pipeline has usually seen the value before. If OLake Go already wrote the ticket to Iceberg, the full thread went with it, so when PostgreSQL leaves the column out, OLake Go can look up that earlier row and carry its value forward.
+
+With the toggle on, the OLake Go Postgres source still writes the placeholder, and it also marks which columns of the record PostgreSQL left out. The Iceberg writer then looks up the row's previous value for each marked column.
+
+1. OLake Go first checks what this sync has already written for the row, which it keeps in memory. A row updated twice in one sync needs no read for the second update.
+2. Otherwise, it reads the value from the Iceberg table. The row is found by its `_olake_id` through OLake Go's table index, which records the data file and position of each row.
+3. It writes the value it found in place of the placeholder. If it finds no earlier value, the placeholder stays.
+
+```mermaid
+flowchart LR
+    WAL[("PostgreSQL WAL")] -->|"UPDATE with column marked u"| SRC["OLake Go Postgres source<br/>marks the column unavailable"]
+    SRC --> W["Iceberg writer"]
+    W --> M{"Written earlier<br/>in this sync?"}
+    M -->|"Yes"| F["Fill the previous value"]
+    M -->|"No"| R["Read the row from the Iceberg table<br/>through the table index"]
+    R -->|"Found"| F
+    R -->|"Not found"| P["Keep __olake_unavailable_value__"]
+    F --> ICE[("Iceberg table")]
+    P --> ICE
+```
+
+### Why only positional deletes and deletion vectors
+
+The read in step 2 needs to know where the current version of the row sits in the table. Positional deletes and deletion vectors keep that row index, and equality deletes do not, so with the toggle on, OLake Go offers only those two [delete formats](/docs/understanding/terminologies/olake/#upsert).
+
+For the same reason, the feature works only in Upsert mode. The previous value is copied from the row that an upsert replaces, and an append replaces none.
+
+### When the placeholder still appears
+
+OLake Go can fill a value only if the destination holds a real one for that row. The placeholder stays in these cases:
+
+- The row was never written to the destination with that value, for example a row that existed before a CDC Only sync started and was not part of a full load.
+- The previous value in the destination is itself the placeholder.
+- The row was deleted earlier in the same sync.
+
+At the end of a sync, each writer thread logs how many values it filled and how many it could not:
+
+```text
+Thread[<thread id>]: recovered <n> unavailable column value(s), read <n> from the destination table, <n> could not be recovered
+```
+
+### What it costs
+
+Each update that leaves a value out may need a read from the Iceberg table, so syncs with many such updates take longer. OLake Go reads the values a batch of records needs in one call and keeps recent values in memory within a fixed budget, which limits the number of reads.
+
+If no update in a sync leaves a value out, OLake Go makes no extra reads.
+
+## How to Turn On Preserve TOAST Values
+
+Preserve TOAST Values needs the OLake Go Postgres source v1.2.0 or later and, for the UI, OLake UI v0.9.3 or later. It works with an Iceberg destination whose streams use Upsert mode and positional deletes (`pos`) or deletion vectors (`dv`).
+
+In the OLake UI, turn on **Preserve TOAST Values** in the **Change data capture (CDC)** section when you create the Postgres source. The UI disables the field once the source is created.
+
+![Preserve TOAST Values toggle in the CDC section of the OLake UI Postgres source form](/img/blog/2026/11/preserve_toast_ui.webp)
+
+With the CLI, set `preserve_toast_values` to `true` in `update_method` before you run `discover` for the first time:
+
+```json title="source.json"
+{
+  "update_method": {
+    "replication_slot": "postgres_slot",
+    "publication": "olake_publication",
+    "initial_wait_time": 120,
+    "preserve_toast_values": true
+  }
+}
+```
+
+`discover` then lists only `pos` and `dv` in `available_update_types` for each stream. The CLI does not block a later change to `source.json`, but changing the setting after syncs have run leaves the earlier rows inconsistent with the new ones. See [Preserving TOAST Values](/docs/connectors/postgres/#toast-columns-preserve) in the Postgres connector docs for the full rules.
+
+## Let's See It: The Ticket Table With and Without Preserve TOAST Values
+
+Enough theory. Here's the closed ticket from the start of this post, synced to Iceberg twice: once with Preserve TOAST Values off, and once with it on. In both runs, the full load writes the ticket with its whole thread, and then one `UPDATE` changes only `status` from `open` to `closed`.
+
+### 1. Without Preserve TOAST Values
+
+The table uses the default replica identity, so OLake Go warns about it in the sync logs as soon as it sees the table in the change stream:
+
+![OLake sync log warning that the replica identity of public.support_tickets is not FULL and unchanged TOAST column values may be lost](/img/blog/2026/11/toast_preserve_warn.webp)
+
+After the update, the ticket in Iceberg says `closed`, but the thread is gone. `conversation` holds the placeholder `__olake_unavailable_value__`:
+
+![Iceberg query result with Preserve TOAST Values off, status is closed and conversation shows __olake_unavailable_value__](/img/blog/2026/11/placeholder_toast.webp)
+
+### 2. With Preserve TOAST Values
+
+Same table, same update, with the toggle on. This time the ticket says `closed`, and `conversation` still holds the whole thread:
+
+![Iceberg query result with Preserve TOAST Values on, the conversation column keeps the thread](/img/blog/2026/11/preserve_toast_on.webp)
+
+## When Not to Use Preserve TOAST Values
+
+- **The table already uses `REPLICA IDENTITY FULL`.** PostgreSQL sends the full row, so there is nothing to fill.
+- **The stream runs in append mode, or your query engine needs equality deletes.** The feature works only with Upsert and with positional deletes or deletion vectors.
+- **You need full rows for deleted records.** Deletes still carry only the primary key, so use `REPLICA IDENTITY FULL` on those tables.
+- **The source already has syncs and the setting is off.** Rows synced earlier already hold the placeholder, and turning the setting on later does not bring them back. Create a new source instead.
+
+## Conclusion
+
+TOAST is one of the quiet things PostgreSQL does well. It stores large values out of line and skips rewriting them when an `UPDATE` leaves them alone. The catch shows up downstream, in CDC, where the change event carries no value for that column and every WAL-based tool has to decide what to write in its place.
+
+`REPLICA IDENTITY FULL` fixes it at the source, at the price of a larger WAL. Preserve TOAST Values fixes it in the destination: OLake Go reads the row's previous value from the Iceberg table, so the column keeps its last real value without any change to the database.
+
+With Preserve TOAST Values on, the next time a support agent closes a ticket, the morning query shows `closed` in `status` and the whole thread in `conversation`: the same thread PostgreSQL kept all along.
+
+For the full PostgreSQL to Iceberg pipeline, see [PostgreSQL CDC to Apache Iceberg](/blog/postgres-cdc-to-apache-iceberg-without-spark).
+
+<BlogCTA />
