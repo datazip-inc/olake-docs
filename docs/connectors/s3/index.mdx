@@ -32,10 +32,10 @@ Tested, step-by-step guides take S3 to [Snowflake](/docs/integrations/s3-to-snow
   │   ├── 2024-01-01/orders.parquet
   │   └── 2024-01-02/orders.parquet
   └── products/
-      └── products.csv.gz
+      └── 2024-01-01/products.parquet
   ```
 
-  In the above example, as a result we get 3 streams created - `users`, `orders`, `products`. The `products.csv.gz` file is read only when Compression is `gzip`.
+  With File Format `parquet`, this creates three streams: `users`, `orders` and `products`. One source reads one file format; files of other formats under the prefix are ignored, so put CSV, JSON or XML files under a separate source.
 
 - **S3-Compatible Services**: AWS S3, MinIO, LocalStack, and other S3 APIs
 
@@ -267,34 +267,38 @@ The namespace prefix is included in the column name to avoid collisions between 
 
   <Figure src='/img/docs/sources/s3/source_config.webp' alt='S3 source form with Change data capture (CDC), Connection details, and Additional configuration sections' />
 
+#### Change data capture (CDC)
+
+CDC is not supported for S3. The form shows this section as not supported. Use Full Refresh or Full Refresh + Incremental.
+
 #### Connection details
 
 | Field                      | Description                                                                                                                                 | Example Value |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
 | S3 Bucket Name `required`  | Name of the S3 bucket that contains the files to sync.                                                                                      | `dz-olake-testing` |
-| AWS Region                 | AWS Region where the bucket exists. Required so OLake Go calls the correct regional S3 endpoint.                                            | `us-east-1` |
+| AWS Region                 | AWS Region where the bucket exists, so OLake Go calls the correct regional S3 endpoint. Prefilled with `us-east-1`; change it when the bucket is in another region. | `us-east-1` |
 | Access Key ID              | AWS access key ID for authentication. Optional if using IAM roles or instance profiles.                                                     | `<YOUR_KEY>` |
 | Secret Access Key          | AWS secret access key for authentication. Optional if using IAM roles or instance profiles.                                                 | `<YOUR_SECRET>` |
-| Path Prefix                | Optional key prefix to limit discovery and sync to objects under this path.                                                                 | `data/` |
+| Path Prefix                | Key prefix (folder path) to read under. Leading and trailing `/` are removed, and the prefix is matched as plain text, so `data` also matches `data-archive/`. Each first-level folder below it becomes a stream. | `data` |
 | Custom Endpoint            | S3 API endpoint URL. Optional for AWS S3; required for S3-compatible storage such as MinIO.                                                 | `https://minio.example.com` |
-| File Pattern               | Regular expression to filter object keys by name.                                                                                           | `.*\.csv$` |
-| File Format `required`     | Format of files in the bucket. OLake Go uses this to determine how to read and process files during sync. Additional format-specific fields appear in this section when applicable. | <ul> <li>`CSV`</li> <li>`JSON`</li> <li>`Parquet`</li> <li>`XML`</li> </ul> |
+| File Pattern               | Regular expression (Go RE2 syntax, no lookaheads) matched against the full object key, for example `data/users/2024-01-01/users.csv`. It matches anywhere in the key unless anchored with `^` or `$`. | `.*\.csv$` |
+| File Format `required`     | Format of files in the bucket. Default `CSV`. OLake Go uses this to determine how to read and process files during sync. Additional format-specific fields appear in this section when applicable. | <ul> <li>`CSV` (default)</li> <li>`JSON`</li> <li>`Parquet`</li> <li>`XML`</li> </ul> |
 | Compression Type           | Compression applied to files in the bucket. Set `gzip` to include `.gz` files (plain files are still read). The list also shows `zip`, but zip archives are not supported yet: nothing decompresses them and no `.zip` file is discovered. A zip archive saved under a `.csv` name is read as text and writes unreadable rows ([olake-go#1486](https://github.com/datazip-inc/olake-go/issues/1486)). | <ul> <li>`none`</li> <li>`gzip`</li> </ul> |
 | Delimiter                  | Field separator for CSV files. Shown when **File Format** is `CSV`.                                                                         | `,` |
-| Has Header                 | Whether CSV files include a header row. Shown when **File Format** is `CSV`.                                                                | Enabled |
+| Has Header                 | Whether CSV files include a header row. When off, columns are named `column_0`, `column_1`, ... Shown when **File Format** is `CSV`.         | Enabled |
 | Skip Rows                  | Number of rows to skip at the start of each CSV file. Shown when **File Format** is `CSV`.                                                  | `0` |
-| Quote Character            | Quote character used in CSV files. Shown when **File Format** is `CSV`.                                                                     | `"` |
+| Quote Character            | Only `"` is supported as the quote character. Leave it as `"`: any non-empty value turns on lenient quote parsing, and an empty value makes stray quotes fail the file. Shown when **File Format** is `CSV`. | `"` |
 
 #### Additional configuration
 
 | Field       | Description                                                                        | Example Value |
 | ----------- | ---------------------------------------------------------------------------------- | ------------- |
-| Retry Count | Number of retry attempts for failures.                                             | `3` |
-| Max Threads | Maximum number of worker threads the connector can spin up for parallel tasks.     | `3` |
+| Retry Count | Number of retry attempts for failures. Default `3`, from 0 to 10.                  | `3` |
+| Max Threads | Maximum number of worker threads the connector can spin up for parallel tasks. Default `3`, from 1 to 20. | `3` |
 
 :::info[AWS Authentication]
 - **Access Key ID** and **Secret Access Key** are optional for AWS S3. If omitted, the driver uses AWS default credential chain (IAM roles, environment variables, instance profiles, ECS task roles). This is the **recommended approach** for production deployments. If you provide one credential, you must provide both.
-- **Access Key ID**, **Secret Access Key** and **Endpoint** is required for non AWS S3 services.
+- **Access Key ID**, **Secret Access Key** and **Custom Endpoint** are required for non AWS S3 services.
 :::
 
 ### 3. Format-Specific Configuration
@@ -308,11 +312,11 @@ Additional fields for CSV files:
 | Field | Description | Default | 
 |-------|-------------|---------|
 | Delimiter | Field separator character | `,` |
-| Has Header | Whether CSV files contain a header row | `true` |
+| Has Header | Whether CSV files contain a header row. When off, columns are named `column_0`, `column_1`, ... | `true` |
 | Skip Rows | Number of rows to skip at the beginning of CSV files | `0` |
-| Quote Character | Quote character for CSV files | `"` |
+| Quote Character | Only `"` is supported; any non-empty value turns on lenient quote parsing | `"` |
 
-**Compression**: Set Compression to `gzip` to include `.csv.gz` files (plain files are still read). With the default `none`, `.gz` files are skipped.
+**Compression**: Set **Compression Type** to `gzip` to include `.csv.gz` files (plain files are still read). With the default `none`, `.gz` files are skipped.
 
 </TabItem>
 
@@ -329,7 +333,7 @@ Additional fields for JSON files:
 - Single Object, with Line Delimited `true`: `{"data": [...]}`
 - JSON Array, with Line Delimited `false`: `[{"id": 1}, {"id": 2}]`
 
-**Compression**: Set Compression to `gzip` to include `.json.gz` and `.jsonl.gz` files. With the default `none`, they are skipped.
+**Compression**: Set **Compression Type** to `gzip` to include `.json.gz` and `.jsonl.gz` files. With the default `none`, they are skipped.
 
 </TabItem>
 
@@ -363,7 +367,7 @@ Additional fields for XML files:
 
 ### 4. Test Connection
 
-- Once the connection is validated, the S3 source is created. Jobs can then be configured using this source
+- Click **Create**. OLake Go tests the connection and, when it succeeds, saves the source and shows **Source is connected and saved successfully**. Jobs can then be configured using this source.
 - In case of connection failure, refer to the [Troubleshooting section](#troubleshooting)
 
 </TabItem>
@@ -400,7 +404,7 @@ An example `source.json` file will look like this:
 
 :::info[AWS Authentication]
 - **Access Key ID** and **Secret Access Key** are optional for AWS S3. If omitted, the driver uses AWS default credential chain (IAM roles, environment variables, instance profiles, ECS task roles). This is the **recommended approach** for production deployments. If you provide one credential, you must provide both.
-- **Access Key ID**, **Secret Access Key** and **Endpoint** is required for non AWS S3 services.
+- **Access Key ID**, **Secret Access Key** and **Custom Endpoint** are required for non AWS S3 services.
 :::
 
 ### 3. Format-Specific Configuration Examples
@@ -410,6 +414,10 @@ An example `source.json` file will look like this:
 <TabItem value="csv-cli" label="CSV Format">
 
 <S3SourceConfigCSV />
+
+:::warning[Set every CSV field]
+The CSV defaults apply only when the `csv` block is left out. If you add a `csv` block, set every field (`delimiter`, `has_header`, `skip_rows` and `quote_character`), as in the full block above: a partial block does not inherit the defaults. Without `delimiter`, discovery fails. Without `has_header`, the header row is not used for column names (columns are named `column_0`, `column_1`, ...), and the sync can fail on the header values.
+:::
 
 </TabItem>
 
@@ -528,11 +536,16 @@ failed to infer schema: ...
 - Ensure all rows have same column count
 - Test with a small sample file first
 
-### 4. JSON Format Not Detected
+### 4. JSON Sync Writes No Rows
 
-**Cause**: Mixed JSON formats in same folder or invalid JSON
+```logs
+Error reading JSON record 0: ...
+```
+
+**Cause**: `line_delimited` does not match the files. Discover detects JSON arrays automatically, but sync does not. Mixed JSON formats in the same folder or invalid JSON cause the same error.
 
 **Solution**:
+- Set **Line Delimited** (`line_delimited`) to `false` for files that hold one JSON array, and to `true` for JSONL or single-object files
 - Keep JSONL and JSON Array formats in separate folders/streams
 - Validate JSON syntax: `jq . < file.json`
 - Ensure consistent field names across records

@@ -12,7 +12,7 @@ Aurora PostgreSQL supports CDC through PostgreSQL logical decoding. In an Aurora
 
 **Prerequisites:**
 
-- An Amazon Aurora PostgreSQL cluster (PostgreSQL version 10+).
+- An Amazon Aurora PostgreSQL cluster (PostgreSQL 11 or later; OLake Go CDC needs `pg_replication_slot_advance()`, added in 11).
 - Access to modify the cluster's parameter group (to enable logical replication).
 - Ability to reboot the Aurora cluster (required for static parameter changes).
 - The RDS master user or another user with the `rds_superuser` and `rds_replication` roles.
@@ -64,9 +64,9 @@ Use the master user (which has the `rds_superuser` role) or another user with su
 The CDC user needs the `rds_replication` role and read access to the tables it syncs (below). It does not need `rds_superuser`, which would also let it drop tables it does not own and create roles. Create the publication in step 4 as the master user: a user with only `rds_replication` cannot create one. Ensure network connectivity from your CDC client.
 :::
 
-**Optional: Read-only Privileges for Initial Snapshot**
+**Required: Read Access to the Tables to Sync**
 
-For stricter security, explicitly grant read access on schemas you plan to sync:
+OLake Go discovers and syncs only the tables this user can `SELECT`, in schemas where it has `USAGE`. A user without these grants sees no streams. Run this for each schema:
 
 ```sql
 -- Example for the "public" schema in database mydb
@@ -113,7 +113,7 @@ ALTER PUBLICATION olake_publication SET (publish_via_partition_root = true);
 CREATE PUBLICATION olake_publication FOR ALL TABLES
 WITH (publish = 'insert,update,delete,truncate');
 
--- Only publish INSERT and UPDATE operations
+-- Not recommended: OLake Go then never sees deletes, and deleted rows stay in the destination
 CREATE PUBLICATION olake_publication FOR ALL TABLES
 WITH (publish = 'insert,update');
 
@@ -222,7 +222,7 @@ FROM pg_logical_slot_peek_binary_changes(
 
 ✅ **Success**: Returns binary change records from pgoutput
 
-❌ **Permission denied**: Check user has REPLICATION role
+❌ **Permission denied**: Check that the user has the `rds_replication` role
 
 ❌ **Publication not found**: Verify publication exists and contains tables
 
@@ -231,7 +231,7 @@ FROM pg_logical_slot_peek_binary_changes(
 ❌ **No changes returned**: Verify table has replica identity configured and is in the publication
 
 :::warning[Cleanup (Optional)]
-Drop test slots after verification: `SELECT pg_drop_replication_slot('test_slot');`
+The test only peeks at the slot, so nothing needs to be dropped. Do not drop the slot OLake Go uses.
 :::
 
 Now that you have configured the database and created the CDC user, you can add the PostgreSQL source in OLake Go to build an ELT pipeline to Iceberg or Parquet. See the [PostgreSQL connector overview](/docs/connectors/postgres) for a high-level walkthrough.
