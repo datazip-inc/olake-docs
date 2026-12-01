@@ -71,10 +71,10 @@ Add the repository and install with S3 log storage:
 ```bash
 helm repo add olake https://datazip-inc.github.io/olake-helm
 helm repo update
-helm install olake olake/olake --set global.logFileStorageMode=s3
+helm install olake olake/olake -n olake --create-namespace --set global.logFileStorageMode=s3
 ```
 
-`global.logFileStorageMode=s3` stores job config, state and logs in an in-cluster MinIO bucket named `olake`. Without the flag, the chart still uses the deprecated NFS mode.
+This installs OLake into its own `olake` namespace. `global.logFileStorageMode=s3` stores job config, state and logs in an in-cluster MinIO bucket named `olake`. Without the flag, the chart still uses the deprecated NFS mode.
 
 On our kind cluster, `helm install --wait` returned after 1 minute 42 seconds. This is what `kubectl get pods` showed:
 
@@ -95,7 +95,7 @@ On Amazon EKS, also pass `--set global.storageClass="gp2"` (or your StorageClass
 Forward the UI port and open `http://localhost:8000`:
 
 ```bash
-kubectl port-forward svc/olake-ui 8000:8000
+kubectl port-forward -n olake svc/olake-ui 8000:8000
 ```
 
 The default login is `admin` / `password`. Change it before anyone else can reach the UI: create a Secret and point `olakeUI.initUser.existingSecret` at it, as shown in the [install guide](/docs/install/kubernetes/#initial-user-setup). With `olakeUI.ingress.enabled=true` you can reach the UI through your ingress controller instead of a port-forward.
@@ -104,7 +104,7 @@ The default login is `admin` / `password`. Change it before anyone else can reac
 
 For the test we created a PostgreSQL 16 pod inside the cluster with a 10,000-row `customers` table. The destination was Iceberg with a JDBC catalog in a second Postgres database and data files in a MinIO bucket. Any [source](/docs/connectors/overview/) and [catalog](/docs/writers/iceberg/catalog/jdbc/) OLake Go supports works the same way.
 
-When you click **Test connection** on a source, the worker starts a pod for it. Ours was named `test-connection-123-b48fe701...` and ran the image `olakego/source-postgres:v1.2.2`. It reported `Connected to Postgres server_version_num=160016` and was removed once the test finished. Schema discovery for the job works the same way.
+When you click **Create** on a new source, OLake first tests the connection, and the worker starts a pod for that test. Ours was named `test-connection-123-b48fe701...` and ran the image `olakego/source-postgres:v1.2.2`. It reported `Connected to Postgres server_version_num=160016` and was removed once the test finished. Schema discovery for the job works the same way.
 
 The job used **Full Refresh + Incremental** with `updated_at` as the cursor and Upsert as the ingestion mode. Check the cursor field: the UI proposed `city` for our table, which would miss updates.
 
@@ -166,7 +166,7 @@ global:
           memory: "8Gi"
 ```
 
-We applied profile `0` above with `helm upgrade olake olake/olake -f values.yaml`. The next sync pod came up with the `olake.io/workload-type: general` node selector, `500m` and `1Gi` requests and a `2Gi` memory limit, with no restart of the workers.
+We applied profile `0` above with `helm upgrade olake olake/olake -n olake --reset-then-reuse-values -f values.yaml`. The next sync pod came up with the `olake.io/workload-type: general` node selector, `500m` and `1Gi` requests and a `2Gi` memory limit, with no restart of the workers.
 
 A few rules from the chart's values file:
 
@@ -213,7 +213,7 @@ gitops:
   enabled: true
 ```
 
-The chart then sets `OLAKE_GITOPS_MODE=kubernetes` on the UI and creates a Role, `olake-gitops`, that can read and update only ConfigMaps, Secrets and Events in the release's namespace. The UI never gets cluster-wide access.
+The chart then sets `OLAKE_GITOPS_MODE=kubernetes` on the UI and creates a Role, `olake-gitops`, that can read and update ConfigMaps and Secrets, and create Events, only in the release's namespace. The UI never gets cluster-wide access.
 
 A pipeline is four manifests. Each one carries two labels, `olake.io/managed: "true"` and `olake.io/kind`, plus `projectId` (`123` in a default install) and, except for streams, `userId`. This is the source from our test run; the password comes from a Kubernetes Secret instead of Git:
 
@@ -301,7 +301,7 @@ A `${secrets:...}` reference only reads Secrets labelled `olake.io/managed=true`
 We applied the four manifests with `kubectl apply`, which is what a GitOps tool does after a push. OLake writes its progress back onto each ConfigMap as annotations:
 
 ```bash
-kubectl get cm -l olake.io/managed=true \
+kubectl get cm -n olake -l olake.io/managed=true \
   -o custom-columns='NAME:.metadata.name,PHASE:.metadata.annotations.olake\.io/phase,MESSAGE:.metadata.annotations.olake\.io/message'
 ```
 
@@ -335,7 +335,7 @@ The [install guide](/docs/install/kubernetes/) has the exact values for each of 
 The default install covers ingestion only. [OLake Fusion](/docs/fusion/install/kubernetes-compaction/) adds compaction and other Iceberg table maintenance in the same release:
 
 ```bash
-helm upgrade olake olake/olake --reuse-values --set fusion.enabled=true
+helm upgrade olake olake/olake -n olake --reuse-values --set fusion.enabled=true
 ```
 
 Fusion uses the same admin login as the OLake UI and follows the same `global.logFileStorageMode`.
@@ -344,20 +344,22 @@ Fusion uses the same admin login as the OLake UI and follows the same `global.lo
 
 ```bash
 helm repo update
-helm upgrade olake olake/olake -f values.yaml
+helm upgrade olake olake/olake -n olake --reset-then-reuse-values -f values.yaml
 ```
 
-If your install predates chart 0.0.11 and used Elasticsearch, an upgrade without changes keeps working but loses the task history stored there. To keep it, upgrade with `--set elasticsearch.enabled=true`, then run `kubectl rollout restart deployment/olake-workers`. To pull newer UI and worker images on the same chart version, restart `deployment/olake-ui` and `deployment/olake-workers`.
+Keep `global.logFileStorageMode: s3` (and any other install-time setting) in `values.yaml`, or upgrade with `--reset-then-reuse-values` as above. A plain `-f values.yaml` upgrade drops values set with `--set` at install time, which would switch the release back to NFS mode.
+
+If your install predates chart 0.0.11 and used Elasticsearch, an upgrade without changes keeps working but loses the task history stored there. To keep it, upgrade with `--set elasticsearch.enabled=true`, then run `kubectl rollout restart -n olake deployment/olake-workers`. To pull newer UI and worker images on the same chart version, restart `deployment/olake-ui` and `deployment/olake-workers`.
 
 ## Uninstall
 
 ```bash
-helm uninstall olake
+helm uninstall olake -n olake
 ```
 
 This keeps every resource marked `helm.sh/resource-policy: keep`, so an accidental uninstall does not lose data. After ours, the PostgreSQL and MinIO PersistentVolumeClaims were still there; in NFS mode the NFS server and its StorageClass stay too.
 
-To remove everything, run `uninstall.sh` from `helm/olake` in the [olake-helm repository](https://github.com/datazip-inc/olake-helm). Add `--keep-pvcs` to keep the data volumes, and `-n` with your namespace, since the script defaults to `olake`. The [uninstall guide](https://github.com/datazip-inc/olake-helm/blob/master/helm/olake/UNINSTALL_GUIDE.md) lists every option.
+To remove everything, run `uninstall.sh` from `helm/olake` in the [olake-helm repository](https://github.com/datazip-inc/olake-helm). Add `--keep-pvcs` to keep the data volumes, and `-n` with your namespace if it is not `olake`, the script's default. The script deletes every pod, volume claim, ConfigMap, Secret and workload in that namespace, so run it only against a namespace that holds nothing but OLake. The [uninstall guide](https://github.com/datazip-inc/olake-helm/blob/master/helm/olake/UNINSTALL_GUIDE.md) lists every option.
 
 ## FAQs
 <Faq showHeading={false} data={[
@@ -367,8 +369,8 @@ To remove everything, run `uninstall.sh` from `helm/olake` in the [olake-helm re
       <p>Add the OLake Helm repository and install the chart with S3 log storage:</p>
       <CodeBlock language="bash">{`helm repo add olake https://datazip-inc.github.io/olake-helm
 helm repo update
-helm install olake olake/olake --set global.logFileStorageMode=s3`}</CodeBlock>
-      <p>Then forward the UI port with <code>kubectl port-forward svc/olake-ui 8000:8000</code>, open <code>http://localhost:8000</code> and log in with <code>admin</code> / <code>password</code>. Change that login before production.</p>
+helm install olake olake/olake -n olake --create-namespace --set global.logFileStorageMode=s3`}</CodeBlock>
+      <p>Then forward the UI port with <code>kubectl port-forward -n olake svc/olake-ui 8000:8000</code>, open <code>http://localhost:8000</code> and log in with <code>admin</code> / <code>password</code>. Change that login before production.</p>
     </div>
   },
   {

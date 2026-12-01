@@ -466,7 +466,7 @@ One more piece: how does a stream even know if it's still in the overlap window?
 
 - Every backfill chunk commit writes `dedup_inserts: true`, no conditions attached. Backfill still running anywhere on that stream means the window stays open.
 - The first CDC session to finish writes `dedup_inserts: false` into that same property, right next to the log position it just committed.
-- Every CDC session after that checks `dedup_inserts` before tagging anything. Once it reads `false`, row 42 lands as a plain `c` the next time. In the `pos` and `dv` modes a `c` needs no delete, while `eq` mode still keys one equality delete on it, so an insert and an update to the same row in one sync land as one row.
+- Every CDC session after that checks `dedup_inserts` before tagging anything. Once it reads `false`, row 42 lands as a plain `c` the next time. Since v1.2.3 a `c` writes no delete in any mode, because there is no earlier version to remove. If the same row changes again in that sync, the writer deletes the earlier copy by position, so an insert and an update to the same row in one sync still land as one row.
 - Process dies mid-session, before that `false` gets written? Next run reads the ledger, still finds `true` from the backfill, and stays in dedup mode. Nothing to guess.
 
 ### Bounded sessions and careful acknowledgement
@@ -816,18 +816,17 @@ Each stream's `update_type` then picks the delete format: `eq` for equality dele
 if w.indexThread != nil {
     // pos and dv modes: look the previous version up in the table index
     w.indexRecord(writer, recordOlakeID, recordOpType, rec.OlakeColumns, filePosition)
-} else if w.upsertMode && (recordOpType == "d" || recordOpType == "u" || recordOpType == "i" || recordOpType == "c") {
-    if _, exists := writer.olakeIDPosition[recordOlakeID]; !exists {
-        // first sighting: equality delete removes whatever earlier syncs wrote
-        writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
-        writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
-    } else {
+} else if w.upsertMode && recordOpType != "r" {
+    if prev, seen := writer.olakeIDPosition[recordOlakeID]; seen {
         // seen again in this thread: positionally delete the previous version,
         // keep only the latest occurrence
-        prev := writer.olakeIDPosition[recordOlakeID]
         writer.positionalDeletes = append(writer.positionalDeletes, prev)
-        writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
+    } else if recordOpType != "c" {
+        // first sighting: equality delete removes whatever earlier syncs wrote
+        // ("c" has no earlier version, so it gets none, since v1.2.3)
+        writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
     }
+    writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
 }
 ```
 
@@ -1056,7 +1055,7 @@ if evolution {
 }
 ```
 
-Inside one batch, values of different types still merge to their common ancestor exactly as they did in discovery. Against an existing column, though, a change that is not a clean promotion, such as an `int` column that starts receiving strings, fails the sync with a schema validation error instead of rewriting the column. The reasoning behind evolving in place, and the full set of promotions Iceberg permits, are covered in the [schema evolution docs](/docs/features/schema).
+Inside one batch, values of different types in a new column still merge to their common ancestor, exactly as they did in discovery. Against an existing column, though, a change that is not a clean promotion, such as an `int` column that starts receiving strings, fails the sync with a schema validation error instead of rewriting the column. The reasoning behind evolving in place, and the full set of promotions Iceberg permits, are covered in the [schema evolution docs](/docs/features/schema).
 
 ## Wrapping up
 
