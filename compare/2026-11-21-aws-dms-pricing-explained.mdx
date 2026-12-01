@@ -1,0 +1,285 @@
+---
+slug: aws-dms-pricing-explained
+title: "AWS DMS Pricing Explained: What You Will Pay"
+description: "AWS DMS pricing explained: instance and Serverless rates with sources, three worked examples at 10 GB, 500 GB and 5 TB, and what AWS does not tell you."
+tags: [comparison, data-ingestion, aws, cdc, pricing]
+authors: [priyansh]
+image: /img/blog/cover/aws-dms-pricing-explained-cover.webp
+---
+import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/aws-dms-pricing-explained.json'
+
+![AWS DMS pricing explained cover showing a database, DMS hours and the monthly bill](/img/blog/cover/aws-dms-pricing-explained-cover.webp)
+
+<TLDR title='Key takeaways'>
+
+AWS Database Migration Service (DMS) doesn't charge by the gigabyte. You pay by the hour for a replication instance (a server that runs the copy job) or for Serverless capacity, plus extra storage. In US East (N.
+
+Virginia), a small dms.t3.medium costs $0.0745 an hour, about $54.39 for a 730-hour month, whether it moves 10 GB or 5 TB (checked Nov 2026). The real risks are an instance you forget to delete, the target and data-transfer bills that sit outside DMS, and a Serverless minimum you set too high. To land database changes in Apache Iceberg, OLake Go is a free, open-source option, and it needs no second tool.
+
+- DMS bills compute by the hour. Replication instances sit on one meter, and Serverless capacity (measured in DMS capacity units, explained below) sits on another. AWS's pricing page lists no per-GB fee for standard DMS tasks and no separate fee for change data capture (CDC).
+- Region matters. A dms.r5.large on-demand instance is $0.176 an hour in N. Virginia, $0.21 in Ohio and $0.23 in Ireland, per AWS's price files (checked Nov 2026).
+- Keeping a database in sync all month costs far more than copying it once, because the meter never stops. In our example, 10 GB copied in 48 hours costs $3.58, and the same 10 GB kept in sync for a month costs $54.39.
+- A standby copy in a second Availability Zone (AZ), a separate data centre location, is called Multi-AZ. It doubles the compute rate.
+- Same-engine moves (a "homogeneous" migration, such as MySQL to MySQL) get their own meter: $0.09 per migration hour in N. Virginia, with no replication instance and no storage charge, per AWS (checked Nov 2026).
+- AWS's [FAQ](https://aws.amazon.com/dms/faqs/) says Database Savings Plans cut DMS costs "by up to 20%". A [different AWS page](https://aws.amazon.com/savingsplans/database-pricing/) says "up to 35%" for databases in general, so the two don't match.
+
+</TLDR>
+
+Every rate below comes from AWS's own [pricing page](https://aws.amazon.com/dms/pricing/) or its [price-list file](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDatabaseMigrationSvc/current/us-east-1/index.json), published 2026-11-25 (checked Nov 2026). When AWS gives no figure, we say "not published" instead of guessing.
+
+The worked examples are our own arithmetic on AWS's list prices. We didn't run DMS ourselves, so the run times in the examples are assumptions, not measurements.
+
+## AWS DMS pricing: the ways to pay
+
+So what is DMS actually doing? It copies data between databases, and it can keep the copy fresh by reading the source database's change log, which is called change data capture (CDC). If it's new to you, think of it as copying only what changed, instead of the whole table each time.
+
+Per AWS's pricing page, you can pay for compute in four ways. Instances and Serverless each run in one Availability Zone (AZ) or in two, which AWS calls Multi-AZ.
+
+| Option | How it is billed | Commitment |
+| --- | --- | --- |
+| On-demand replication instance | Per hour, by instance size | None |
+| DMS Serverless | Per hour, by capacity units in use | None |
+| Homogeneous data migrations | Per migration hour, no replication instance | None |
+| Database Savings Plans | A fixed dollar amount per hour for one year | 1 year |
+
+Let's decode the jargon. An "on-demand replication instance" is just a server that AWS runs for you. AWS's own docs put it plainly: "At a basic level, AWS DMS is a server in the AWS Cloud that runs replication software", per the [DMS introduction](https://docs.aws.amazon.com/dms/latest/userguide/Welcome.html).
+
+A DMS capacity unit (DCU) is how Serverless measures size. One DCU equals 2 GB of memory, and you can pick 1, 2, 4, 8, 16, 32, 64, 128, 192, 256 or 384 of them.
+
+![Two ways DMS bills compute: replication instance hours and Serverless capacity unit hours](/img/blog/2026/10/aws-dms-pricing-explained-two-meters.webp)
+
+## On-demand instance prices
+
+Start with the classic option. The [replication instance guide](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_ReplicationInstance.Types.html) lists the T3, C5, C6i, R5 and R6i instance families, plus newer C7i, R7i and X7i sizes. A t3.medium has 2 vCPUs (virtual processor cores) and 4 GiB of memory, while an r5.large has 2 vCPUs and 16 GiB.
+
+Here are list prices for four common sizes in US East (N. Virginia), on demand, per hour. We checked them against AWS's price-list file (checked Nov 2026).
+
+| Instance | Memory | Single-AZ | Multi-AZ | Monthly, Single-AZ (730 hours) |
+| --- | --- | --- | --- | --- |
+| dms.t3.micro | 1 GiB | $0.0186 | $0.0372 | $13.58 |
+| dms.t3.medium | 4 GiB | $0.0745 | $0.149 | $54.39 |
+| dms.r5.large | 16 GiB | $0.176 | $0.353 | $128.48 |
+| dms.r5.xlarge | 32 GiB | $0.353 | $0.706 | $257.69 |
+
+The monthly column is our arithmetic: hourly rate times 730 hours.
+
+Sources: AWS DMS price-list file for US East (N. Virginia) (checked Nov 2026).
+
+Which family should you look at? The same guide says T3 suits moderate CPU use with spikes. R5 and R6i suit heavy workloads, because the extra memory holds a large number of transactions during ongoing replication.
+
+Here's a catch with T3. These instances run in "unlimited" mode, so if average CPU use over 24 hours is above the baseline, AWS charges $0.075 per vCPU-hour in CPU credits on top of the hourly price, per the pricing page (checked Nov 2026).
+
+## Storage, Multi-AZ and data transfer
+
+Instances come with some storage. T2 and T3 instances include 50 GB, and compute-optimized (C4) and memory-optimized (R4 and R5) instances include 100 GB, which AWS says is for "swap space, replication logs, and data cache". None of it is a copy of your data, so don't count it as room for your tables.
+
+Need more? Extra storage in N. Virginia is $0.115 per GB-month, and $0.23 per GB-month for Multi-AZ, per the price-list file (checked Nov 2026).
+
+Multi-AZ keeps a standby copy of the instance in another AZ. It is there for failover. The price is easy to remember, because every Multi-AZ rate for the instances above is about double the single-AZ rate.
+
+Data transfer has a good-news half and a not-so-good half. The pricing page says "All data transfer into AWS DMS is free", and so is transfer between DMS and an Amazon Relational Database Service (RDS) or EC2 database in the same AZ. Once you cross AZs, cross Regions or leave AWS, "Standard AWS data transfer rates apply".
+
+## DMS Serverless pricing
+
+You don't pick an instance size, you set a minimum and a maximum number of DCUs, and DMS adjusts capacity between them. AWS's [Serverless docs](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Serverless.Components.html) say "AWS DMS bills your account for each DCU that your replication is currently using."
+
+In N. Virginia, one DCU costs $0.0819 an hour on Single-AZ and $0.1639 on Multi-AZ. That works out to about $59.81 a month for 1 DCU at Single-AZ, by our arithmetic. The price file lists 16 DCUs at $1.311 an hour and 64 DCUs at $5.244 an hour (checked Nov 2026).
+
+| DCUs | Memory | Single-AZ per hour | Single-AZ per 730-hour month |
+| --- | --- | --- | --- |
+| 1 | 2 GB | $0.0819 | $59.81 |
+| 4 | 8 GB | $0.3277 | $239.25 |
+| 16 | 32 GB | $1.311 | $956.99 |
+| 64 | 128 GB | $5.244 | $3,827.98 |
+
+Now for the fine print. Four details from AWS's docs change what you pay.
+
+- **Minimum DCU.** The minimum defaults to 1, and AWS says DMS will "gradually deprovision resources" if the replication is not using them, but recommends a minimum high enough for sudden spikes. nOps, a cloud cost company, [warns](https://www.nops.io/blog/aws-dms-cost-optimization/) that a Serverless replication scales down only to the minimum you set, so an intermittent workload can still accrue baseline charges. Our read: the floor you pay is the minimum you chose.
+- **Full load.** Serverless replications "can't autoscale down while a full load is in progress", per AWS. So the first big copy can run at high capacity for its whole length. A Serverless bill for the initial load can exceed the steady-state bill.
+- **Idle for 48 hours.** Leave a Serverless replication unstarted for 48 hours and you can't resume it, because DMS deprovisions the resources. The Serverless limitations page adds that table metadata and statistics are lost.
+- **Maximum DCU.** AWS recommends setting the maximum to the largest value and letting DMS manage capacity, and says "The maximum DCU does not represent the actual cost, as you only pay for the capacity used." AWS's pricing page adds that the maximum "sets the price you are willing to spend per hour". The worst case is a replication that sits at its maximum all month. At 384 DCUs, the price file lists $31.4628 an hour, so 730 hours is $22,967.84 by our arithmetic (checked Nov 2026).
+
+One last thing. Serverless doesn't support every source and target that standard DMS does, so check the list before you pick it.
+
+## Homogeneous migrations and Schema Conversion
+
+Two smaller DMS features have their own pricing, and neither needs a replication instance.
+
+A homogeneous data migration moves data between the same database engines, such as MySQL to MySQL. AWS's pricing page says you "pay by the hour only for the duration of the data migration", and its FAQ says you do not pay for storage because no replication instance is needed.
+
+The price file lists $0.09 per hour in N. Virginia (checked Nov 2026), so a 48-hour job comes to $4.32 by our arithmetic. The Ohio price file lists $0.08.
+
+DMS Schema Conversion, which translates database structures between engines, is "a free-to-use, fully managed feature of AWS DMS", and you "only pay for the Amazon S3 storage used", per the pricing page. Heavy conversion work is a people cost, not a DMS line item, and AWS publishes no figure for it.
+
+## Worked examples at three data sizes
+
+AWS doesn't publish how long a given data size takes, so these examples assume run times. Swap in your own hours and the arithmetic still holds. All use N. Virginia list prices (checked Nov 2026), Single-AZ unless stated, and cover DMS compute only.
+
+| Case | Setup we assume | DMS compute cost |
+| --- | --- | --- |
+| 10 GB, one-off copy | dms.t3.medium for 48 hours | $3.58 |
+| 10 GB, one-off copy, same engine | Homogeneous data migration for 48 hours | $4.32 |
+| 10 GB, kept in sync for a month | dms.t3.medium for 730 hours | $54.39 |
+| 500 GB, kept in sync for a month | dms.r5.large for 730 hours | $128.48 |
+| 500 GB, same, with a standby | dms.r5.large Multi-AZ, 730 hours | $257.69 |
+| 5 TB, kept in sync for a month | Serverless at 16 DCUs all month | $956.99 |
+| 5 TB, busy month | Serverless at 64 DCUs all month | $3,827.98 |
+
+**Small: 10 GB.** A t3.medium for two days costs 48 times $0.0745, or $3.58. Cheap, because you delete the instance when the copy ends. Keep it for a month of ongoing sync and you pay about 15 times as much, even though the data hasn't grown.
+
+**Medium: 500 GB.** An r5.large has 16 GiB of memory, which suits steady CDC on a busy table. A month is $128.48, or $257.69 with Multi-AZ. The included 100 GB of instance storage is for logs and cache, so a 500 GB source doesn't by itself need extra storage.
+
+Say your logs did grow by 200 GB on a Multi-AZ instance. That adds 200 times $0.23, or $46.
+
+**Large: 5 TB.** Here the bill depends on how many DCUs the replication uses, and AWS won't predict that for you. At a steady 16 DCUs it is $956.99, and at a steady 64 DCUs it is $3,827.98. The real figure lies between your minimum and maximum, weighted by the hours spent at each level.
+
+Data size changes the bill only through the instance size you need and the time it runs. Hours are the whole game.
+
+## Six ways to lower the bill
+
+Each tip rests on something AWS itself says.
+
+1. **Delete what you finish.** You can delete a replication instance when you are done, but you must stop and delete its tasks first, per the [deletion guide](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_ReplicationInstance.Deleting.html). Put the date in your calendar.
+2. **Match the meter to the job.** Short jobs suit an instance or a homogeneous migration. Uneven loads suit Serverless.
+3. **Size by memory.** AWS says R5 and R6i suit heavy workloads, and T3 suits moderate use with spikes. Pick the smallest size that holds your busiest tables, and no bigger.
+4. **Pay for Multi-AZ ONLY where failover matters.** It doubles the compute rate.
+5. **Keep the job in one AZ and Region** when you can. Transfer inside one AZ between DMS and an RDS or EC2 database is free, per AWS.
+6. **Commit only to steady use.** A one-year Savings Plan helps a job that runs all year. It does nothing for a one-week copy.
+
+## Free tier and savings plans
+
+The [free tier page](https://aws.amazon.com/dms/free-dms/) has two rules, and if you signed up before July 15, 2025, you get 750 hours a month of a Single-AZ dms.t3.micro for one year, plus 50 GB of storage.
+
+If you signed up after that date, you choose a Free Plan or Paid Plan. You get $100 in credits, plus up to $100 more for using other AWS services, valid for up to twelve months (checked Nov 2026).
+
+Older guides still describe the 750-hour offer as if everyone gets it; new accounts do not.
+
+Now Savings Plans. Database Savings Plans are a one-year commitment to a dollar amount per hour.
+
+The DMS FAQ says they can reduce DMS costs "by up to 20%". A general Database Savings Plans page says "up to 35%", across all the database services it covers. For DMS, plan on the lower figure until AWS shows a DMS-specific rate.
+
+## What the AWS pricing page leaves out
+
+- **No total for a full month of CDC.** The only complete worked example on the page is for zero-ETL, which is a different feature. In that example, 50 GB of initial export and 10 GB of resync at $0.01 per GB, plus 5 GB of CDC data at $2.00 per GB, total $10.60 (checked Nov 2026). So per-GB billing does exist in DMS, but only for that feature.
+- **No Serverless forecast.** AWS says DMS predicts capacity from your table mappings and workload size. It doesn't publish how many DCUs a given database needs, so ask AWS for an estimate and watch the first week of real usage.
+- **No CDC latency promise.** AWS's [CDC docs](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Task.CDC.html) say "There are no SLAs for CDC latency", and that latency can reach several minutes or longer.
+- **No bill for the other half.** The target database, S3 storage, cross-AZ transfer and anything else the job touches are billed under their own price pages.
+
+## Prices change by Region
+
+Here are three Regions, Single-AZ, per hour, from AWS's price files.
+
+| Item | US East (N. Virginia) | US East (Ohio) | Europe (Ireland) |
+| --- | --- | --- | --- |
+| dms.t3.medium | $0.0745 | $0.073 | $0.078 |
+| dms.r5.large | $0.176 | $0.21 | $0.23 |
+| 1 DCU, Serverless | $0.0819 | $0.0865 | $0.0986 |
+| Extra storage, GB-month | $0.115 | $0.115 | $0.127 |
+
+Sources: AWS DMS price lists for [US East (Ohio)](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDatabaseMigrationSvc/current/us-east-2/index.json) and [Europe (Ireland)](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDatabaseMigrationSvc/current/eu-west-1/index.json), published November 25, 2026 (checked Nov 2026).
+
+Running the job in the same Region as your source and target also helps you dodge cross-Region transfer.
+
+## Costs outside the DMS line
+
+![The DMS bill line compared with the costs billed separately, such as the target and data transfer](/img/blog/2026/10/aws-dms-pricing-explained-bill-parts.webp)
+
+Our read of AWS's pricing page: DMS bills for compute and extra storage, and a lot of the total cost shows up on other lines of your invoice.
+
+- **The target.** If DMS loads into Amazon S3 or a database, that service charges for storage and compute. DMS has no Apache Iceberg target, so an Iceberg lake needs a second tool such as an AWS Glue job, which has its own bill.
+- **A forgotten instance.** On-demand instances are billed by the hour, and AWS's docs say you delete the instance when you are finished with it. An instance left running after a one-off copy just keeps billing.
+- **T3 credits.** Heavy CPU use on a T3 instance adds the $0.075 per vCPU-hour charge.
+- **Transfer.** Cross-AZ, cross-Region and out-of-AWS traffic is billed at standard AWS rates.
+- **Your own time.** DMS needs source setup, such as log settings, and people to watch it. AWS publishes no cost for that, and we won't guess one.
+
+## Which DMS option fits which job?
+
+| Your job | Look first at | Why |
+| --- | --- | --- |
+| A short one-off copy | A small on-demand instance | You pay only while it exists, and you can delete it |
+| Steady CDC, predictable load | One instance, sized by memory, and maybe a Savings Plan | A fixed hourly rate is easy to budget |
+| Spiky or unknown load | Serverless, with a minimum you can afford | Capacity follows the load, but the floor still bills |
+| CDC that must not fail over | Multi-AZ | A standby copy, at double the compute rate |
+| A very small test | The free tier or credits | Check which rule your account falls under |
+| Database changes into Apache Iceberg tables | [OLake Go](https://github.com/datazip-inc/olake-go), open source | Free software, you pay for your own servers; log-based CDC for Postgres, MySQL and MariaDB, MongoDB and SQL Server (see [our docs](/docs/connectors/postgres/)) |
+
+<Quiz {...quiz} />
+
+## Where DMS fits
+
+Choose DMS if you run a short migration with source and target on AWS: the pricing page lists no software licence and no separate CDC fee, and the hourly meter gave $3.58 in the example above.
+
+It is a weaker fit in four cases.
+
+- You need Apache Iceberg tables, since DMS has no Iceberg target. OLake Go writes Iceberg and Parquet on storage you choose.
+- You need CDC latency guarantees, since AWS gives no SLA.
+- You want a flat price you can predict, since both DMS meters depend on hours you control.
+- Your sources are SaaS apps, not databases.
+
+## Before you estimate your bill
+
+Answer these five questions first, and the estimate takes minutes.
+
+1. Is this a one-off copy or a continuous sync?
+2. Which Region will DMS run in, and is it the same Region as the source and target?
+3. How much memory do you need for your busiest tables?
+4. Do you need Multi-AZ failover?
+5. Who deletes the instance, and when?
+
+Then price the target, the transfer and any second tool you need, using each vendor's own page. Confirm on the pricing page before you decide, since plans change often.
+
+## Conclusion
+
+DMS pricing is simple on paper and easy to get wrong in practice. You pay for hours, in instances or DCUs, and everything else lands on other AWS bills.
+
+A 10 GB copy can cost under $4, while a 10 GB sync left on for a month costs about $54. Your data size matters less than how long the meter runs, which Region you pick, and whether you remember to turn it off.
+
+If the goal is an Iceberg lake, the choice is different: OLake Go is open source and writes Iceberg directly, so there is no second tool to price.
+
+Related: AWS DMS alternatives, [best data replication tools](/compare/best-data-replication-tools/) and [database to Iceberg without Kafka](/compare/database-to-iceberg-without-kafka/).
+
+<Faq showHeading={false} data={[
+  {
+    question: "Q1. How much does AWS DMS cost?",
+    answer: "In US East (N. Virginia), an on-demand dms.t3.medium costs $0.0745 an hour, and a dms.r5.large costs $0.176 an hour, per AWS's price-list file of 2026-11-25 (checked Nov 2026). Serverless is $0.0819 per DCU-hour. Rates vary by Region, and AWS lists no separate CDC fee, so that's the starting point for your estimate."
+  },
+  {
+    question: "Q2. Is AWS DMS free?",
+    answer: "Mostly no. Accounts that signed up before July 15, 2025 get 750 hours a month of a Single-AZ dms.t3.micro for a year. Newer accounts get $100 in credits, plus up to $100 more, valid for up to twelve months (checked Nov 2026). After that, you pay."
+  },
+  {
+    question: "Q3. Does AWS DMS charge per GB?",
+    answer: "Not for standard DMS tasks. You pay for instance or DCU hours and extra storage. The one exception is zero-ETL, where AWS's example uses $0.01 per GB for export and resync and $2.00 per GB for CDC data."
+  },
+  {
+    question: "Q4. What is a DCU in AWS DMS Serverless?",
+    answer: "A DCU is a DMS capacity unit, the Serverless way of measuring size. One DCU equals 2 GB of memory. You set a minimum and a maximum, and AWS bills each DCU your replication is currently using, at an hourly rate."
+  },
+  {
+    question: "Q5. Is DMS Serverless cheaper than an instance?",
+    answer: "It depends on your load. One DCU costs $0.0819 an hour and has 2 GB of memory, while a t3.medium costs $0.0745 an hour and has 4 GiB. Serverless helps when load swings. If the load is steady, a right-sized instance is easier to budget."
+  },
+  {
+    question: "Q6. Do Savings Plans work for AWS DMS?",
+    answer: "Yes, with a caveat. AWS's DMS FAQ says a one-year Database Savings Plan can cut DMS costs by up to 20%. AWS's general Database Savings Plans page says up to 35% across database services, so plan on the lower figure for DMS."
+  },
+  {
+    question: "Q7. What is the cheapest way to run a one-off DMS copy?",
+    answer: "For same-engine moves, AWS's homogeneous data migration is $0.09 per migration hour in N. Virginia with no storage charge, so 48 hours is $4.32. Otherwise, a small instance such as a dms.t3.medium, deleted when the copy ends, came to $3.58 for 48 hours in our example."
+  },
+  {
+    question: "Q8. Is DMS Schema Conversion free?",
+    answer: "AWS's pricing page calls it a free-to-use feature of DMS and says you only pay for the Amazon S3 storage used. The time you spend fixing converted code is your own cost, and AWS publishes no figure for it."
+  },
+  {
+    question: "Q9. What does the maximum DCU setting do to my bill?",
+    answer: "It caps the capacity, and so the hourly price. But AWS says it doesn't represent the actual cost, because you pay for the capacity used. The worst case is a replication that stays at its maximum all month. At 384 DCUs that is $31.4628 an hour, or $22,967.84 for 730 hours."
+  },
+  {
+    question: "Q10. What costs do people forget with AWS DMS?",
+    answer: "Mostly the stuff outside the DMS line: the target database or S3 bill, cross-AZ and cross-Region transfer, T3 CPU credits above baseline, extra storage, and instances left running after a one-off copy. DMS also has no Apache Iceberg target, so an Iceberg lake needs a second tool. OLake Go writes Iceberg directly from PostgreSQL, MySQL, MongoDB or SQL Server."
+  }
+]} />
+
+<BlogCTA/>
