@@ -80,6 +80,28 @@ Destinations specify where ingested data will be written. OLake Go supports mult
 - [Working with Iceberg BigLake Catalog](/docs/writers/iceberg/catalog/rest?rest-catalog=biglake&tab=biglake-cli#configuration-6)
 - [Working with Iceberg Horizon Catalog](/docs/writers/iceberg/catalog/rest?rest-catalog=horizon&tab=horizon-cli#configuration-7)
 
+## Check Command {/* #check-command */}
+
+Test each config file before you run discover.
+
+```bash title="check the source"
+docker run --pull=always \
+-v "[PATH_OF_CONFIG_FOLDER]:/mnt/config" \
+olakego/source-[SOURCE-TYPE]:latest \
+check \
+--config /mnt/config/source.json
+```
+
+```bash title="check the destination"
+docker run --pull=always \
+-v "[PATH_OF_CONFIG_FOLDER]:/mnt/config" \
+olakego/source-[SOURCE-TYPE]:latest \
+check \
+--destination /mnt/config/destination.json
+```
+
+A passing check prints a `connectionStatus` line with `"status":"SUCCEEDED"`. A failing check prints `"status":"FAILED"` with the reason in `message`. The command exits with code 0 in both cases, so read the status, not the exit code.
+
 ***What's Next*** : Once both source and destination are configured, the next step is to discover available streams/tables.
 
 ## Discover Command {/* #discover-command */}
@@ -193,7 +215,7 @@ New tables are not selected automatically. Add them to `selected_streams.json` b
 
 ## Streams Config {/* #streams-config */}
 
-Two files describe your streams. Discover writes both.
+Discover writes three files. The first two describe your streams; the third is the deprecated single-file format.
 
 - **`selected_streams.json`**: It lists the streams to sync and their settings. This is the file you edit.
 - **`available_streams.json`**: It lists every stream OLake Go finds after running the discover command. This file is not supposed to be edited.
@@ -262,7 +284,7 @@ The top-level key is `selected_streams`. It maps each namespace (database or sch
 :::note[Kafka-specific configuration]
 For **Kafka** sources with **Upsert** ingestion mode, the following configuration is required:
 - `append_mode` must be set to `false`
-- `update_type` must be set to `"pos"` (positional deletes) or `"dv"` (deletion vectors, OLake Go [v1.1.2](/docs/release/ingestion/v1.1.0) and later). Equality deletes are not supported for Kafka upserts.
+- `update_type` must be set to `"pos"` (positional deletes) or `"dv"` (deletion vectors, OLake Go [v1.1.1](/docs/release/ingestion/v1.1.0) and later). Equality deletes are not supported for Kafka upserts.
 - Both formats keep a row index between runs, so Kafka upserts always need [index storage](#index-storage).
 - An additional field `"dedup_keys"` (array) must be added to specify deduplication keys, for example: `"dedup_keys": ["customer_id"]`
 :::
@@ -308,7 +330,7 @@ The top-level key is `streams`: a list of objects, each with one `stream` that d
 | `type_schema` | Defines the columns in streams or tables, including the destination column name. Includes destination column names and olake generated columns. |
 | `supported_sync_modes` | Sync modes this stream supports. Includes `"full_refresh"`, `"cdc"`, `"strict_cdc"` and `"incremental"`. To read more about this refer to the [Sync Modes](/docs/understanding/terminologies/olake/#2-sync-modes) |
 | `source_defined_primary_key` | Specifies the field(s) that is set as a primary key in the source. |
-| `available_cursor_fields` | Lists fields that can be used as cursor fileds (to track synchronization progress) in `incremental` sync mode. |
+| `available_cursor_fields` | Lists fields that can be used as cursor fields (to track synchronization progress) in `incremental` sync mode. |
 | `available_update_types` | Values you can use as `update_type`. |
 | `available_write_modes` | Write modes (append or upsert) this stream supports. |
 | `sync_mode`, `cursor_field`, `destination_database`, `destination_table` | Discovered defaults. Override them in `selected_streams.json`. |
@@ -381,6 +403,25 @@ sync \
 
 </details>
 
+### Sync with state {/* #sync-with-state */}
+
+The first sync writes `state.json` into the config folder, next to `source.json`. For Full Refresh + CDC, CDC Only and Full Refresh + Incremental streams, pass that file with `--state` on every later run, so OLake Go reads only the changes since the last run:
+
+```bash title="sync command (second and later runs)"
+docker run --pull=always \
+-v "[PATH_OF_CONFIG_FOLDER]:/mnt/config" \
+-e OLAKE_INDEX_DB_DIR=/mnt/config/index-db \
+olakego/source-[SOURCE-TYPE]:latest \
+sync \
+--config /mnt/config/source.json \
+--selected-streams /mnt/config/selected_streams.json \
+--available-streams /mnt/config/available_streams.json \
+--destination /mnt/config/destination.json \
+--state /mnt/config/state.json
+```
+
+Without `--state`, the sync starts over: it copies every table again and overwrites `state.json`.
+
 ### Index Storage for Positional Deletes and Deletion Vectors {/* #index-storage */}
 
 Iceberg upsert streams with `update_type` set to `pos` (positional deletes) or `dv` (deletion vectors) need a row index. OLake Go keeps it on local disk as a Pebble key-value store per stream, which maps each row's key to its data file and row position. Equality deletes (`eq`), append mode and Parquet destinations need no index.
@@ -420,7 +461,7 @@ clear-destination \
 
 OLake Go reads `OLAKE_INDEX_DB_CACHE_SIZE` in MB since [v1.2.3](https://github.com/datazip-inc/olake-go/releases/tag/v1.2.3). Earlier versions read it in bytes. If you set a byte value such as `536870912` for an earlier version, change it to `512` when you upgrade; v1.2.3 reads `536870912` as 512 TB, which leaves the cache unbounded.
 
-***Whats's Next***:  Monitor sync progress and performance using the `stats.json` file.
+***What's Next***:  Monitor sync progress and performance using the `stats.json` file.
 
 ## Stats {/* #stats */}
 
@@ -439,12 +480,12 @@ The `stats.json` file is created as soon as the sync starts. The file looks like
 }
 ```
 
-| Componenet                   | Example Value  | Description                                                                     |
+| Component                    | Example Value  | Description                                                                     |
 |------------------------------|----------------|---------------------------------------------------------------------------------|
-| **Estimated Remaining Time** | `1642.00`      | A rough estimation in seconds, indicating when the sync is expected to complete |
-| **Memory Usage Bytes**       | `2335248384`   | System memory currently in use, reported in bytes                               |
+| **Estimated Remaining Time** | `"1642.00 s"`  | A rough estimate of the time left, as a string in seconds, or `"Not Determined"` when it cannot be estimated |
+| **Memory Usage Bytes**       | `2335248384`   | Memory in use on the machine (or Docker VM) running OLake Go, in bytes, not the memory of the sync alone |
 | **Writer Threads**           | `21`           | Number of parallel writer threads actively syncing data                         |
-| **Seconds Elapsed**          | `186.00`       | Time in seconds elapsed since the sync started                                  |
+| **Seconds Elapsed**          | `"186.00"`     | Time in seconds elapsed since the sync started, as a string                     |
 | **Speed**                    | `76542.20 rps` | How many rows per second are being synced in this sync.                         |
 | **Synced Records**           | `14236868`     | Total number of records which have been synced since the sync started.          |
 | **Bytes Read**               | `9876543210`   | Total source bytes read and committed to the destination since the sync started |

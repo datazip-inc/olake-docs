@@ -1,5 +1,7 @@
-# Written for Airflow 3 with the apache-airflow-providers-amazon, apache-airflow-providers-ssh
-# and apache-airflow-providers-standard packages. On Airflow 2, import DAG from `airflow`,
+# Written for Airflow 3.2.0 or later with the apache-airflow-providers-amazon, apache-airflow-providers-ssh
+# and apache-airflow-providers-standard packages. On Airflow 3.0 and 3.1 the imports below fail:
+# `airflow.sdk` exports TriggerRule from 3.1, and `airflow.sdk.exceptions` has AirflowSkipException
+# from 3.2. On Airflow 2, import DAG from `airflow`,
 # PythonOperator from `airflow.operators.python`, TriggerRule from `airflow.utils.trigger_rule`
 # and AirflowSkipException from `airflow.exceptions` instead.
 from __future__ import annotations
@@ -37,7 +39,7 @@ DEFAULT_EC2_USER = "ubuntu"  # Default user for SSH connection
 
 # ETL Configuration 
 S3_BUCKET = "S3_BUCKET_NAME"
-S3_PREFIX = "S3_BUCKET_PREFIX"
+S3_PREFIX = "S3_BUCKET_PREFIX/"  # must end with "/"; the state key is f"{S3_PREFIX}state.json"
 
 # Find images at: https://hub.docker.com/u/olakego
 # Examples: "olakego/source-mongodb:latest", "olakego/source-mysql:latest", "olakego/source-postgres:latest"

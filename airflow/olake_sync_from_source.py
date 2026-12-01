@@ -1,4 +1,4 @@
-# Written for Airflow 3 with the apache-airflow-providers-cncf-kubernetes and
+# Written for Airflow 3.0 or later with the apache-airflow-providers-cncf-kubernetes and
 # apache-airflow-providers-standard packages. On Airflow 2, import DAG from `airflow`
 # and PythonOperator from `airflow.operators.python` instead.
 from __future__ import annotations
@@ -23,8 +23,8 @@ TARGET_NAMESPACE = "olake" # <-- EDIT THIS LINE
 
 # !!! IMPORTANT: Set this to the correct Olake image for your source database !!!
 # Find images at: https://hub.docker.com/u/olakego
-# Examples: "olakego/source-mongodb:v1.2.2", "olakego/source-mysql:v1.2.2", "olakego/source-postgres:v1.2.2"
-OLAKE_IMAGE = "olakego/source-postgres:v1.2.2" # <-- EDIT THIS LINE (image and version for your source)
+# Examples: "olakego/source-mongodb:v1.2.3", "olakego/source-mysql:v1.2.3", "olakego/source-postgres:v1.2.3"
+OLAKE_IMAGE = "olakego/source-postgres:v1.2.3" # <-- EDIT THIS LINE (image and version for your source)
 
 # !!! IMPORTANT: Set this to the name of a StorageClass in your K8s cluster !!!
 # It MUST support PVC_ACCESS_MODE (set next to the PVC below). ReadWriteMany examples:
