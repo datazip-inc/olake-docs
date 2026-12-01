@@ -62,6 +62,10 @@ function Sources({ sources }: { sources: { title: string; url: string; checked: 
   )
 }
 
+/** Sources that never take equality deletes (drivers/kafka and drivers/postgres SupportedUpdateTypes in OLake Go v1.2.3). */
+const SOURCE_EQ_NOTE =
+  ' For a Kafka source, or a Postgres source with Preserve TOAST Values on, OLake Go does not offer equality deletes and preselects positional deletes instead.'
+
 /**
  * How an engine steers the delete format. OLake Go preselects the first of eq, pos, dv that every
  * target query engine reads and the catalog accepts (types/query_engine.go). An engine OLake Go does
@@ -73,7 +77,7 @@ function TargetEngineNote({ e }: { e: Engine }) {
       <p>
         Set <strong>{e.targetEngine.label}</strong> as a target query engine on the OLake Go job, and OLake Go offers
         only the delete formats it reads and the catalog accepts. With {e.label} as the only target engine, OLake Go
-        preselects {fmt(e.recommendedDelete)}.
+        preselects {fmt(e.recommendedDelete)}.{e.recommendedDelete === 'eq' ? SOURCE_EQ_NOTE : null}
       </p>
     )
   }
@@ -83,7 +87,7 @@ function TargetEngineNote({ e }: { e: Engine }) {
     return standIn.recommendedDelete === e.recommendedDelete ? (
       <p>
         {lead} Set <strong>{standIn.targetEngine.label}</strong> in its place, and OLake Go preselects{' '}
-        {fmt(e.recommendedDelete)}, which {e.label} reads.
+        {fmt(e.recommendedDelete)}, which {e.label} reads.{e.recommendedDelete === 'eq' ? SOURCE_EQ_NOTE : null}
       </p>
     ) : (
       <p>
@@ -94,7 +98,7 @@ function TargetEngineNote({ e }: { e: Engine }) {
   }
   return e.recommendedDelete === 'eq' ? (
     <p>
-      {lead} With no target engine set, OLake Go preselects {fmt('eq')}, which {e.label} reads.
+      {lead} With no target engine set, OLake Go preselects {fmt('eq')}, which {e.label} reads.{SOURCE_EQ_NOTE}
     </p>
   ) : (
     <p>
@@ -224,7 +228,10 @@ export function CatalogHub({ catalog: id }: { catalog: CatalogId }) {
               ) : null}
             </>
           ) : (
-            <>{listFormats(FORMATS)}, narrowed by the job&apos;s target query engines.</>
+            <>
+              {listFormats(FORMATS)}, narrowed by the job&apos;s target query engines and by the source (Kafka, and
+              Postgres with Preserve TOAST Values on, never take equality deletes).
+            </>
           )}
         </li>
         <li>

@@ -325,7 +325,7 @@ export const ENGINES: Record<EngineId, Engine> = {
   presto: {
     id: 'presto',
     label: 'Presto',
-    version: '0.299',
+    version: '0.300',
     deletes: { eq: 'partial', pos: 'partial', dv: 'no' },
     deletesNote: 'Presto Java workers read equality and positional deletes and reject deletion vectors (tested on 0.300). Presto C++ (native) workers fail on any OLake Go table that has a delete file, because of the timestamp with time zone columns OLake Go writes, so use Java workers. OLake Go preselects equality deletes for Presto.',
     recommendedDelete: 'eq',
@@ -341,8 +341,7 @@ export const ENGINES: Record<EngineId, Engine> = {
     docsUrl: 'https://prestodb.io/docs/current/connector/iceberg.html',
     sources: [
       { title: 'Presto: Iceberg connector', url: 'https://prestodb.io/docs/current/connector/iceberg.html', checked: '2026-10-12' },
-      { title: 'Presto: Iceberg connector docs source (Presto C++ limits)', url: 'https://github.com/prestodb/presto/blob/master/presto-docs/src/main/sphinx/connector/iceberg.rst', checked: '2026-11-27' },
-      { title: 'Presto: issue #28692, a related timestamp with time zone read failure', url: 'https://github.com/prestodb/presto/issues/28692', checked: '2026-11-28' }
+      { title: 'Presto: Iceberg connector docs source (Presto C++ limits)', url: 'https://github.com/prestodb/presto/blob/master/presto-docs/src/main/sphinx/connector/iceberg.rst', checked: '2026-11-27' }
     ]
   },
   spark: {
@@ -461,7 +460,7 @@ export const ENGINES: Record<EngineId, Engine> = {
     label: 'StarRocks',
     version: '4.1',
     deletes: { eq: 'partial', pos: 'yes', dv: 'no' },
-    deletesNote: 'StarRocks reads position deletes, and equality deletes from 3.2.5 (a NULL-key bug was fixed in 3.5.19). No released version reads deletion vectors. OLake Go preselects equality deletes for StarRocks, so switch the streams to positional deletes by hand on earlier releases.',
+    deletesNote: 'StarRocks reads position deletes, and equality deletes on Parquet from 3.1.10, 3.2.5 and 3.3 (a NULL-key bug was fixed in 3.5.19). No released version reads deletion vectors. OLake Go preselects equality deletes for StarRocks, so switch the streams to positional deletes by hand on releases older than those.',
     recommendedDelete: 'eq',
     targetEngine: { label: 'StarRocks', value: 'starrocks' },
     catalogs: {
@@ -474,7 +473,7 @@ export const ENGINES: Record<EngineId, Engine> = {
     defaultCatalog: 'glue',
     docsUrl: 'https://docs.starrocks.io/docs/data_source/catalog/iceberg/',
     sources: [
-      { title: 'StarRocks: Iceberg catalog', url: 'https://docs.starrocks.io/docs/data_source/catalog/iceberg/', checked: '2026-10-31' }
+      { title: 'StarRocks: Iceberg catalog', url: 'https://docs.starrocks.io/docs/data_source/catalog/iceberg/', checked: '2026-12-01' }
     ]
   },
   iceberg: {

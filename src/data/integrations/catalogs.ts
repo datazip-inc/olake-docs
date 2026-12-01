@@ -95,15 +95,15 @@ export const CATALOGS: Record<CatalogId, Catalog> = {
     vendor: 'snowflake',
     hosting: 'managed',
     docsPath: '/docs/writers/iceberg/catalog/rest/?rest-catalog=horizon',
-    authTypes: ['Programmatic access token (PAT)', 'Key-pair JWT', 'External OAuth', 'Workload identity federation'],
+    authTypes: ['Programmatic access token (PAT)', 'Key-pair JWT', 'External OAuth'],
     fitsWhen: 'Snowflake is the main reader and you want the tables to appear there with no extra registration.',
     deleteFormats: ['pos', 'dv'],
     deleteFormatsWhy: {
-      text: 'Snowflake does not support equality deletes written by external engines through Horizon.',
+      text: 'Snowflake does not support equality deletes written by external engines through Horizon. Deletion vectors work only on tables OLake Go creates at v3; Snowflake does not upgrade an existing v2 table to v3.',
       source: {
         title: 'Snowflake: Horizon Catalog, Iceberg REST API for external engines',
         url: 'https://docs.snowflake.com/en/user-guide/tables-iceberg-access-using-external-query-engine-snowflake-horizon',
-        checked: '2026-11-27'
+        checked: '2026-12-01'
       }
     },
     logo: '/img/logo/horizon.webp'
