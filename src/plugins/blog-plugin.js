@@ -77,18 +77,29 @@ function slimListRoute(route, listModules) {
   }
 }
 
-// Blog instances where a post with `promote: true` in its front matter is pinned to the first list page
+// Blog instances where a post with `promote: true` in its front matter is pinned to the top of the list
 // (/blog/), whatever its date. Promoted posts come first, newest first; all other posts follow by date,
-// each post listed once. At most MAX_PROMOTED (one list page) are pinned: with more, the newest are, and
-// the build warns. Tag, author and archive pages, the RSS feed and prev/next links keep date order.
+// each post listed once. At most MAX_PROMOTED are pinned: with more, the newest are, and the build
+// warns. A list page holds postsPerPage (6) posts, so the 7th and later pinned posts open page 2.
+// Tag, author and archive pages, the RSS feed and prev/next links keep date order.
 const INSTANCES_WITH_PROMOTED_POSTS = new Set(['olake-blog'])
-const MAX_PROMOTED = 6
+const MAX_PROMOTED = 9
 
-/** True for `promote: true`. Any other value than true or false (e.g. "true" in quotes) fails the build. */
+// Posts dated on or after this day must set `promote`. Older posts may leave it out (same as false), so
+// they need no edit, which would change their git date and with it their sitemap lastmod.
+const PROMOTE_REQUIRED_FROM = new Date('2026-12-01')
+
+/** True for `promote: true`. A value other than true or false, or a missing one on a newer post, fails the build. */
 function isPromoted(post) {
-  const { promote } = post.metadata.frontMatter
-  if (promote !== undefined && typeof promote !== 'boolean') {
-    throw new Error(`${post.metadata.source}: front matter "promote" must be true or false, without quotes`)
+  const { date, frontMatter, source } = post.metadata
+  const { promote } = frontMatter
+  const optional = new Date(date) < PROMOTE_REQUIRED_FROM
+  if (typeof promote !== 'boolean' && !(promote === undefined && optional)) {
+    throw new Error(
+      `${source}: set "promote" in the front matter, without quotes:\n` +
+        '  promote: true   engineering post (deep dive, architecture, benchmark, how-to we built or ran)\n' +
+        '  promote: false  SEO post (alternatives, X vs Y, "what is ...")'
+    )
   }
   return promote === true
 }
