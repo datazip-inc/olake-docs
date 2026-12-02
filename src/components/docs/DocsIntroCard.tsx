@@ -15,7 +15,7 @@ const PRODUCTS = {
   fusion: {
     label: 'About OLake Fusion',
     description:
-      'Automated Iceberg table maintenance that keeps your lakehouse tables efficient, compact, and query-ready.',
+      'Scheduled Iceberg table maintenance that keeps your lakehouse tables efficient, compact, and query-ready.',
     detail: 'Stay maintained, performant, and efficiently queriable as your tables scale.',
     quickstart: '/docs/fusion/getting-started/quickstart/',
     github: FUSION_GITHUB_REPO_URL

@@ -11,7 +11,7 @@ import BrowserOnly from '@docusaurus/BrowserOnly';
 
 # OLake Go Kubernetes Installation with Helm
 
-This guide details the process for deploying OLake UI on Kubernetes using the official Helm chart.
+This guide details the process for deploying OLake UI on Kubernetes using the official Helm chart. From chart `olake-0.0.38` it installs ingestion (OLake Go) and the Maintenance module (OLake Fusion) together. For a single product, see [OLake Go Only](/docs/install/kubernetes-olake-go-only/) or [Fusion Only](/docs/fusion/install/kubernetes-fusion-only/).
 
 <details>
 <summary><b>Components & Architecture</b></summary>
@@ -22,6 +22,7 @@ This guide details the process for deploying OLake UI on Kubernetes using the of
 - **Temporal**: Workflow orchestration engine for managing job execution
 - **Signup Init**: One-time initialization service that creates the default admin user
 - **Elasticsearch (Legacy only)**: Search and indexing backend for Temporal workflow data (deprecated in new installations)
+- **Fusion** and **Fusion Spark Optimizer** (from chart `olake-0.0.38`, unless `fusion.enabled: false`): the Maintenance module, see [Fusion + OLake Go](/docs/fusion/install/kubernetes-compaction/)
 
 ![OLake Go Platform in Kubernetes connects users to activity pods, shared storage, and external data sources](/img/kubernetes-helm-architecture.webp)
 
@@ -49,6 +50,9 @@ Ensure the following requirements are met before proceeding:
   | OLake Worker | 4 GB | 2 |
   | PostgreSQL | 4 GB | 2 |
   | Sync pod (OLake Go) | 8 GB | 4 |
+  | Fusion (Maintenance) | 8 GB | 4 |
+  | Spark optimizer (Maintenance) | 1 GB | — |
+  | Spark executor (Maintenance, during runs) | 4 GB each | — |
 
 :::note
 Sync pod sizing depends on the data volume to be synced. Use [JobID-Based Scheduling](#jobid-based-scheduling) to map jobs to nodes with sufficient capacity.
@@ -99,7 +103,9 @@ helm install olake olake/olake
 </Tabs>
 
 :::note
-The install above does not include **Maintenance** ( Fusion ) module. To add it, run a Helm upgrade with `fusion.enabled=true`. See [Maintenance on Kubernetes](/docs/fusion/install/kubernetes-compaction/#upgrading-chart-version) for the command.
+From Helm chart **olake-0.0.38**, the install above also includes the **Maintenance** (Fusion) module. To install ingestion only, follow [OLake Go Only](/docs/install/kubernetes-olake-go-only/).
+
+Existing installs are not changed: a release without Maintenance stays without it on `helm upgrade` (Helm CLI or Flux) until you set `fusion.enabled=true`. Argo CD is the exception: it adds Maintenance unless `fusion.enabled: false` is set. If you use an external PostgreSQL with `existingSecret`, add a `fusion_database` key to that secret before Maintenance is added (see [External PostgreSQL Configuration](#external-postgresql-configuration)). See [Maintenance on Kubernetes](/docs/fusion/install/kubernetes-compaction/#upgrading-chart-version).
 :::
 
 ### 3. Access OLake UI
@@ -135,8 +141,10 @@ helm upgrade olake olake/olake
 ### Upgrade with New Configuration
 
 ```bash
-helm upgrade olake olake/olake -f new-values.yaml
+helm upgrade olake olake/olake -f values.yaml
 ```
+
+`values.yaml` must contain **all** of your settings, not only the new ones: `helm upgrade` does not keep values passed at install time with `--set` or an earlier file (use `--reuse-values` to keep them). For example, an EKS install made with `--set global.storageClass="gp2"` fails to upgrade if the storage class is missing, because the PostgreSQL volume cannot be changed. Keeping every setting in one values file and passing it to each install and upgrade avoids this.
 
 </TabItem>
 
@@ -557,7 +565,7 @@ Alternatively, you can delete objects with **S3 bucket lifecycle rules** (for ex
 :::warning NFS Deprecation and Version Requirements
 - NFS storage is currently the default storage mode (`logFileStorageMode: "nfs"`), but it is **marked as deprecated** and will be removed at the end of 2026 and **S3 will become the default storage mode**. **For new deployments**, S3 storage is recommended.
 - Switching an existing install from NFS to S3 does not migrate data. Logs from earlier runs stay on the NFS volume and do not show in the UI.
-- Fusion is supported with S3 log file storage. See [Fusion S3 Log File Storage Configuration](/docs/fusion/install/kubernetes-compaction/#s3-log-file-storage-configuration) for the version requirements.
+- Fusion is supported with S3 log file storage. See [Fusion S3 Log File Storage Configuration](/docs/fusion/install/kubernetes-configuration/#s3-log-file-storage-configuration) for the version requirements.
 - For using S3 storage, the following versions are required:
   - OLake Version **0.12.0 and above**.
   - OLake UI **0.7.0 and above**.
@@ -600,6 +608,7 @@ External PostgreSQL databases can be used instead of the built-in postgresql dep
 - PostgreSQL 12+ with `btree_gin` extension enabled
 - This can be enabled with `CREATE EXTENSION IF NOT EXISTS btree_gin;`, then run `\dx` to verify if its enabled.
 - Both OLake Go and Temporal databases created on the PostgreSQL instance
+- From chart `olake-0.0.38`, the Maintenance module (Fusion) is installed too and uses its own database: with `existingSecret`, the secret must contain a `fusion_database` key (below); with `properties`, `fusion_database` defaults to `fusion`. Fusion creates that database on startup if the user can connect to the `postgres` database and create databases (`CREATEDB`); otherwise create it yourself. Not needed with `fusion.enabled: false`.
 - Network connectivity from Kubernetes cluster to PostgreSQL instance
 
 There are two ways to configure an external PostgreSQL database:
@@ -615,6 +624,7 @@ kubectl create secret generic external-postgres-secret \
   --from-literal=port="5432" \
   --from-literal=olake_database="olakeDB" \
   --from-literal=temporal_database="temporalDB" \
+  --from-literal=fusion_database="fusionDB" \
   --from-literal=username="username" \
   --from-literal=password="password" \
   --from-literal=ssl_mode="require"
@@ -916,7 +926,7 @@ olakeUI:
 Once enabled, Prometheus can scrape `http://<your-olake-host>:8000/metrics`. For available metrics and scrape behavior, see [Prometheus Integration](/docs/monitoring-and-observability/metrics/).
 
 :::info
-For OLake Fusion related configuration options that are not covered in this page, see the [OLake Fusion Kubernetes installation guide](/docs/fusion/install/kubernetes-compaction/#configuration-options).
+For OLake Fusion related configuration options that are not covered in this page, see the [OLake Fusion Kubernetes installation guide](/docs/fusion/install/kubernetes-configuration/).
 :::
 
 ## Troubleshooting

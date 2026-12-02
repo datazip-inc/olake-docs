@@ -13,6 +13,10 @@ import TabItem from '@theme/TabItem';
 This guide currently covers the **update procedure** for existing offline installations. An **installation section** for generic offline environments will be added to this document soon.
 :::
 
+:::warning Maintenance (Fusion) is not supported offline with Docker Compose
+This procedure updates the OLake ingestion stack (OLake UI, the worker and connector images). The Maintenance services cannot start without internet access today: on every start, `fusion-db-init` downloads Fusion's configuration files from GitHub and `kind-setup` downloads the `kind` binary, and several Maintenance images are always pulled from Docker Hub. Run Maintenance on a node with internet access, or deploy it with the [Helm chart](/docs/fusion/install/kubernetes-compaction/) from a private registry.
+:::
+
 This document outlines the procedure for **updating** the OLake Stack components and connector images in offline environments (air-gapped setups) hosted on cloud providers or on-premise infrastructure.
 
 ## Prerequisites
@@ -35,8 +39,8 @@ The latest versions of the OLake core components and the specific versions of th
 
 ```bash
 # Pull Core Components
-docker pull registry-1.docker.io/olakego/ui:latest
-docker pull registry-1.docker.io/olakego/ui-worker:latest
+docker pull docker.io/olakego/ui:latest
+docker pull docker.io/olakego/ui-worker:latest
 
 # Pull Connector Images
 docker pull olakego/source-mysql:<version>
@@ -47,7 +51,7 @@ docker pull olakego/source-kafka:<version>
 ```
 
 :::warning
-Replace `<version>` in the commands above with the specific tag number required for the update (e.g., `v0.3.4`).
+Replace `<version>` in the commands above with the specific tag number required for the update (e.g., `v0.3.4`). Pull only the connectors you use; other connectors (for example `olakego/source-db2`, `olakego/source-mssql`, `olakego/source-s3`) follow the same pattern.
 :::
 
 ![Docker image pull](/img/docs/install/offline-env-generic/01_docker-image-pull.png)
@@ -58,8 +62,8 @@ Once the images are present locally, they are to be exported into separate tarba
 
 ```bash
 # Core Components
-docker save -o olake-ui.tar registry-1.docker.io/olakego/ui:latest
-docker save -o olake-ui-worker.tar registry-1.docker.io/olakego/ui-worker:latest
+docker save -o olake-ui.tar docker.io/olakego/ui:latest
+docker save -o olake-ui-worker.tar docker.io/olakego/ui-worker:latest
 
 # Connector Images
 docker save -o source-mysql_<version>.tar olakego/source-mysql:<version>
@@ -122,25 +126,24 @@ docker load -i source-kafka_<version>.tar
 
 ### Applying Service Updates
 
-If the core components (`olake-ui` and `olake-worker`) were included in the update, the Docker Compose stack must be refreshed to utilize the new `latest` images.
+If the core components (`olake-ui` and `temporal-worker` services) were included in the update, the Docker Compose stack must be restarted to use the new `latest` images. The Offline Node cannot download the compose file, so copy it from the local machine first:
 
-<Tabs>
-  <TabItem value="new" label="New (after 30th Jan, 2026)" default>
-    ```bash
-    curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | docker compose -f - down && \
-    curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | docker compose -f - up -d
-    ```
-  </TabItem>
-  <TabItem value="legacy" label="Legacy (with ES)">
-    ```bash
-    curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose.yml | docker compose -f - down && \
-    curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose.yml | docker compose -f - up -d
-    ```
-  </TabItem>
-</Tabs>
+```bash
+# On the local machine
+curl -sSL -o docker-compose-v1.yml https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml
+scp -i <key-pair>.pem docker-compose-v1.yml user@offline-node-ip:/home/user/olake/
+```
+
+Then, on the Offline Node, restart the stack without pulling images (`--pull never` makes Docker Compose use the loaded images):
+
+```bash
+cd /home/user/olake
+docker compose -f docker-compose-v1.yml down
+docker compose -f docker-compose-v1.yml up -d --pull never
+```
 
 :::note
-If only connector images (`source-mysql`, `source-postgres`, etc.) were updated, the step above (starting and stopping the containers) is not required. The `olake-worker` service automatically scans the local registry and will display the newly loaded connector versions in the Source Create/Edit page immediately.
+If only connector images (`source-mysql`, `source-postgres`, etc.) were updated, restarting the stack is not required. When OLake UI cannot reach the online registry, it lists the connector versions found in the Offline Node's local Docker images, so the newly loaded versions appear in the Source Create/Edit page.
 :::
 
 ## Troubleshooting
