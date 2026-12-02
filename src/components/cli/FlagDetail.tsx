@@ -583,6 +583,38 @@ discover \\
 --config /mnt/config/source.json \\
 --no-save`
       }
+    },
+    'convert-streams': {
+      description: (
+        <>
+          <p><strong>Description:</strong></p>
+          <ul>
+            <li>Converts a legacy <code>streams.json</code> into the Streams v2 files <code>available_streams.json</code> and <code>selected_streams.json</code>, written next to it.</li>
+            <li>Does not connect to the source, so <code>--config</code> is not needed. Passing <code>--streams</code> is required and must point to the legacy <code>streams.json</code> file. </li>
+            <li>Available from OLake Go v1.0.0. See the <Link to="/docs/core/configs/streams-migration/#5-migrate-the-olake-go-cli">Streams migration guide</Link>.</li>
+          </ul>
+        </>
+      ),
+      usage: {
+        'build.sh': `./build.sh driver-[SOURCE-TYPE] discover --streams [PATH_TO_STREAMS_FILE] --convert-streams`,
+        docker: `--streams /mnt/config/streams.json \\
+--convert-streams`
+      }
+    },
+    'destination-buffer-size': {
+      description: (
+        <>
+          <p><strong>Description:</strong></p>
+          <ul>
+            <li>Sets how many records each writer thread holds in memory before it writes them to the destination. The default is <code>10000</code>.</li>
+            <li>A buffer is also written once the records in it reach 1 GiB of source data, whichever comes first.</li>
+          </ul>
+        </>
+      ),
+      usage: {
+        'build.sh': `./build.sh driver-[SOURCE-TYPE] sync [FLAGS] --destination-buffer-size 10000`,
+        docker: `--destination-buffer-size 10000`
+      }
     }
   };
 
