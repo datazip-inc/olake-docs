@@ -62,19 +62,25 @@ export async function embedChunks(
     createHash('sha256').update(`${EMBEDDING_MODEL}/${DIMS}\n${text}`).digest('base64')
   )
   const todo = [...new Set(keys.filter((key) => !known[key]))].map((key) => keys.indexOf(key))
-  for (let from = 0; from < todo.length; from += BATCH * PARALLEL) {
-    const starts = Array.from({ length: PARALLEL }, (_, i) => from + i * BATCH)
-    await Promise.all(
-      starts
-        .filter((start) => start < todo.length)
-        .map(async (start) => {
-          const batch = todo.slice(start, start + BATCH)
-          const vectors = await embed(batch.map((i) => texts[i]))
-          vectors.forEach((vector, n) => {
-            known[keys[batch[n]]] = Buffer.from(compact(vector).buffer).toString('base64')
+  try {
+    for (let from = 0; from < todo.length; from += BATCH * PARALLEL) {
+      const starts = Array.from({ length: PARALLEL }, (_, i) => from + i * BATCH)
+      await Promise.all(
+        starts
+          .filter((start) => start < todo.length)
+          .map(async (start) => {
+            const batch = todo.slice(start, start + BATCH)
+            const vectors = await embed(batch.map((i) => texts[i]))
+            vectors.forEach((vector, n) => {
+              known[keys[batch[n]]] = Buffer.from(compact(vector).buffer).toString('base64')
+            })
           })
-        })
-    )
+      )
+    }
+  } catch (error) {
+    // What was embedded before the failure is kept, so the next build goes on from there.
+    if (cacheFile) writeFileSync(cacheFile, JSON.stringify(known))
+    throw error
   }
   const out = new Int8Array(chunks.length * DIMS)
   keys.forEach((key, i) => out.set(new Int8Array(Buffer.from(known[key], 'base64')), i * DIMS))

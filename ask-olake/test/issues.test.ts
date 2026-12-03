@@ -93,3 +93,28 @@ test('fails the build when GitHub refuses, so a half-read index never goes live'
   mock.method(globalThis, 'fetch', async () => new Response('rate limited', { status: 403 }))
   await assert.rejects(readIssues('datazip-inc/demo'), /GitHub answered 403/)
 })
+
+test('tries again when GitHub cannot be reached, and gives up after four tries', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  // Lets the reader come to its next wait, then ends that wait.
+  const untilSettled = async <T>(reading: Promise<T>) => {
+    let settled = false
+    const done = reading.finally(() => (settled = true))
+    done.catch(() => {})
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve))
+      mock.timers.tick(10_000)
+    }
+    return done
+  }
+  let calls = 0
+  mock.method(globalThis, 'fetch', async () => {
+    if (++calls <= 2) throw new TypeError('fetch failed')
+    return Response.json([])
+  })
+  assert.deepEqual(await untilSettled(readIssues('datazip-inc/demo')), [])
+  const down = mock.method(globalThis, 'fetch', async () => new Response('busy', { status: 502 }))
+  await assert.rejects(untilSettled(readIssues('datazip-inc/demo')), /GitHub answered 502/)
+  assert.equal(down.mock.callCount(), 8, 'four tries for each of the two lists')
+  mock.timers.reset()
+})

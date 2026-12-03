@@ -234,7 +234,9 @@ export function useAskOlake(apiUrl: string, restore: boolean, captchaSiteKey = '
       } catch (err) {
         // A stop or a restart aborts the request on purpose and has already updated the state.
         if (!controller.signal.aborted) {
-          setError(err instanceof Error && err.message ? err.message : FALLBACK_ERROR)
+          // A lost connection is a TypeError in the browser's own words ("Failed to fetch").
+          const ours = err instanceof Error && !(err instanceof TypeError) && err.message
+          setError(ours || FALLBACK_ERROR)
         }
       } finally {
         if (request.current === controller) {

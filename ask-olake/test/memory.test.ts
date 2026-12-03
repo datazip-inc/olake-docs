@@ -42,19 +42,41 @@ test('rewrites a follow-up from the summary and the earlier turns', async () => 
   assert.equal(spent.cost, 0.001, 'the call is added to what the request cost')
 })
 
-test('keeps the question as asked when the rewrite fails or comes back empty', async () => {
-  mock.method(globalThis, 'fetch', async () => new Response('down', { status: 502 }))
-  assert.equal(await standalone('and for MySQL?', turns(1), '', call), 'and for MySQL?')
-  mock.restoreAll()
-  mock.method(globalThis, 'fetch', async () => modelReply([' ']))
-  assert.equal(await standalone('and for MySQL?', turns(1), '', call), 'and for MySQL?')
-})
-
-test('keeps a follow-up that the model says stands alone', async () => {
+test('keeps a question that stands alone as asked, when the model says so or fails', async () => {
   mock.method(globalThis, 'fetch', async () => modelReply(['SAME']))
   assert.equal(
     await standalone('What is the state file?', turns(1), '', call),
     'What is the state file?'
+  )
+  mock.restoreAll()
+  mock.method(globalThis, 'fetch', async () => new Response('down', { status: 502 }))
+  assert.equal(
+    await standalone('What is the state file?', turns(1), '', call),
+    'What is the state file?'
+  )
+})
+
+test('searches a follow-up that points back with the question before it, when the model adds nothing', async () => {
+  const before = turns(2).at(-1)!.question
+  for (const reply of ['SAME', ' ']) {
+    mock.method(globalThis, 'fetch', async () => modelReply([reply]))
+    for (const followUp of [
+      'so upload is available or not ?',
+      'is it supported?',
+      'and for MySQL?'
+    ])
+      assert.equal(await standalone(followUp, turns(2), '', call), `${followUp} (about: ${before})`)
+    mock.restoreAll()
+  }
+  mock.method(globalThis, 'fetch', async () => new Response('down', { status: 502 }))
+  assert.equal(
+    await standalone('and for MySQL?', turns(2), '', call),
+    `and for MySQL? (about: ${before})`
+  )
+  // With only a summary there is no earlier question to add.
+  assert.equal(
+    await standalone('and for MySQL?', [], 'The user set up CDC.', call),
+    'and for MySQL?'
   )
 })
 

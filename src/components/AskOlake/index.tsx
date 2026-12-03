@@ -62,6 +62,8 @@ export default function AskOlake() {
   const [hasOpened, setHasOpened] = useState(false)
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
   const isMobile = useIsMobile()
+  const [isReady, setIsReady] = useState(false)
+  useEffect(() => setIsReady(true), [])
 
   const open = useCallback(() => {
     setHasOpened(true)
@@ -102,8 +104,9 @@ export default function AskOlake() {
     }
   }, [apiUrl, open, close, ask])
 
-  // Without a backend to talk to, the assistant is not shown at all.
-  if (!apiUrl) return null
+  // Without a backend to talk to, the assistant is not shown at all. Nor is it part of the page as
+  // the server sends it: a button drawn before its script has loaded would not answer a click.
+  if (!apiUrl || !isReady) return null
 
   return (
     <div

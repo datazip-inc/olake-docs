@@ -46,22 +46,33 @@ export function issueSection(repo: string, issue: Issue, replies: string[]): Sec
   }
 }
 
+const ATTEMPTS = 4
+
 /** Every page of a GitHub list. */
 async function all<T>(path: string, token?: string): Promise<T[]> {
   const items: T[] = []
   for (let page = 1; ; page++) {
-    const response = await fetch(`https://api.github.com${path}&per_page=100&page=${page}`, {
+    const batch = await get<T[]>(`${path}&per_page=100&page=${page}`, token)
+    items.push(...batch)
+    if (batch.length < 100) return items
+  }
+}
+
+/** One answer of GitHub's API. A dropped connection or a busy server is tried again, a refusal is not. */
+async function get<T>(path: string, token?: string): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(`https://api.github.com${path}`, {
       headers: {
         'Accept': 'application/vnd.github+json',
         'User-Agent': 'ask-olake-index',
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       signal: AbortSignal.timeout(60_000)
-    })
-    if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path}`)
-    const batch = (await response.json()) as T[]
-    items.push(...batch)
-    if (batch.length < 100) return items
+    }).catch(() => null)
+    if (response?.ok) return (await response.json()) as T
+    if ((response && response.status < 500) || attempt === ATTEMPTS)
+      throw new Error(`GitHub answered ${response?.status ?? 'nothing'} for ${path}`)
+    await new Promise((resolve) => setTimeout(resolve, 2000 * attempt))
   }
 }
 
