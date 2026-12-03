@@ -4,7 +4,7 @@ import { spentToday } from './log.ts'
 
 export type Env = {
   DB: D1Database
-  /** Counts the questions of one visitor. Its limit is set in wrangler.jsonc. */
+  /** Cloudflare's counter of requests per visitor and minute. Its limit is set in wrangler.jsonc. */
   RATE_LIMIT: RateLimit
   /** Workers AI, for meaning search. Without it the search is by keyword only. */
   AI?: Ai
@@ -58,14 +58,84 @@ export function parse(text: string): any {
   }
 }
 
+// How many questions one visitor may ask. Each question is a row in the `asked` table (schema.sql).
+const LIMITS = [
+  { questions: 10, period: 'minute', seconds: 60 },
+  { questions: 50, period: 'hour', seconds: 3600 },
+  { questions: 500, period: 'day', seconds: 86_400 },
+  { questions: 1000, period: 'week', seconds: 604_800 }
+]
+const within = ({ seconds }: { seconds: number }) => `at > unixepoch() - ${seconds}`
+
 /**
- * Why this visitor cannot ask right now, or null. `who` is the visitor's address, or the Slack
+ * The network of an address. A home or an office holds a whole /64 of IPv6 addresses and can ask
+ * from a new one each time, so its first four groups stand for the visitor. IPv4 is kept as it is.
+ */
+export function network(address: string): string {
+  if (!address.includes(':')) return address
+  const [head, tail] = address.toLowerCase().split('::')
+  const groups = head.split(':').filter(Boolean)
+  // "::" stands for as many groups of zeros as the address is short of eight.
+  const rest = tail?.split(':').filter(Boolean) ?? []
+  while (tail !== undefined && groups.length + rest.length < 8) groups.push('0')
+  return [...groups, ...rest]
+    .slice(0, 4)
+    .map((group) => group.replace(/^0+(?=.)/, ''))
+    .join(':')
+}
+
+/** The name a visitor is counted under: a hash, so that no address is stored. */
+async function nameOf(who: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(who))
+  return [...new Uint8Array(hash).subarray(0, 16)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/**
+ * Counts this question, unless the visitor has asked as many as a limit allows: then the limit
+ * reached is returned. One statement checks and counts, so questions sent at once cannot slip by.
+ */
+async function overLimit(db: D1Database, who: string): Promise<(typeof LIMITS)[number] | null> {
+  const name = await nameOf(who)
+  const room = LIMITS.map(
+    (limit) =>
+      `(SELECT count(*) FROM asked WHERE who = ?1 AND ${within(limit)}) < ${limit.questions}`
+  )
+  const counted = await db
+    .prepare(
+      `INSERT INTO asked (who, at) SELECT ?1, unixepoch() WHERE ${room.join(' AND ')} RETURNING 1`
+    )
+    .bind(name)
+    .first()
+  if (counted) return null
+  const asked = await db
+    .prepare(
+      `SELECT ${LIMITS.map((limit, i) => `sum(${within(limit)}) AS n${i}`).join(', ')}
+       FROM asked WHERE who = ?1 AND ${within(LIMITS[LIMITS.length - 1])}`
+    )
+    .bind(name)
+    .first<Record<string, number>>()
+  // The longest period that is full says how long the wait is.
+  return LIMITS.findLast((limit, i) => (asked?.[`n${i}`] ?? 0) >= limit.questions) ?? LIMITS[0]
+}
+
+/**
+ * Why this visitor cannot ask right now, or null. `who` is the visitor's network, or the Slack
  * user. The day's budget is what stops a flood from many addresses from running up a bill.
  */
 export async function whyNot(env: Env, who: string): Promise<string | null> {
+  // Cloudflare's own counter is rough, but turns a flood away before it reaches the database.
   if (!(await env.RATE_LIMIT.limit({ key: who })).success)
     return 'You are asking faster than I can answer. Please wait a minute and try again.'
   if ((await spentToday(env.DB)) >= Number(env.DAILY_BUDGET_USD))
     return 'AskOlake has answered all it can for today. Please come back tomorrow.'
-  return null
+  const limit = await overLimit(env.DB, who).catch((error) => {
+    // A database that cannot count must not stop the bot: the two checks above still hold.
+    console.error('could not count the question:', error)
+    return null
+  })
+  return limit
+    ? `You have reached the limit of ${limit.questions} questions per ${limit.period}. Please try again later.`
+    : null
 }

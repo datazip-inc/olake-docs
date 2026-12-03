@@ -7,7 +7,7 @@
 
 import { answer, withoutMarks } from './answer.ts'
 import { hasPass, passFor } from './captcha.ts'
-import { MAX_QUESTION_CHARS, parse, readBody, whyNot, type Env } from './guard.ts'
+import { MAX_QUESTION_CHARS, network, parse, readBody, whyNot, type Env } from './guard.ts'
 import { record, saveVote } from './log.ts'
 import { mcp } from './mcp.ts'
 import type { Turn } from './memory.ts'
@@ -93,7 +93,7 @@ export default {
     // 401 tells the widget to run the captcha (again) and repeat the question.
     if (!(await hasPass(env, body?.pass, visitor)))
       return refusal(401, 'Please confirm that you are not a robot.')
-    const blocked = await whyNot(env, visitor)
+    const blocked = await whyNot(env, network(visitor))
     if (blocked) return refusal(429, blocked)
     const conversation = {
       question,

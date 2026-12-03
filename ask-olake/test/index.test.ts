@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
-import type { Env } from '../src/guard.ts'
+import { network, type Env } from '../src/guard.ts'
 import worker from '../src/index.ts'
 import { modelReply, sentTo, testDb } from './helpers.ts'
 
@@ -200,6 +200,68 @@ test('limits how fast one visitor asks, by the address Cloudflare reports', asyn
     'a forged header is not read'
   )
   assert.equal(fetched.mock.callCount(), 2)
+})
+
+test('holds one visitor to 10 questions a minute, 50 an hour, 500 a day and 1,000 a week', async () => {
+  const fetched = mock.method(globalThis, 'fetch', async () => modelReply(['Hi [1].']))
+  const question = { question: 'postgres cdc' }
+  const [who] = (await ask(question), env.DB.sqlite.prepare('SELECT who FROM asked').all())
+  assert.match(String(who.who), /^[0-9a-f]{32}$/, 'the address is stored as a hash only')
+  /** Questions this visitor asked earlier, the newest `ago` seconds back. */
+  const earlier = (count: number, ago: number) =>
+    env.DB.sqlite.exec(
+      `INSERT INTO asked (who, at) SELECT '${who.who}', unixepoch() - ${ago} - value FROM json_each('[${Array.from({ length: count }, (_, i) => i)}]')`
+    )
+  const refusal = async () => {
+    const refused = await ask(question)
+    assert.equal(refused.response.status, 429)
+    return JSON.parse(refused.text).error.message
+  }
+  // Ten at once, with one already asked: nine are answered.
+  const burst = await Promise.all(Array.from({ length: 10 }, () => ask(question)))
+  assert.equal(burst.filter(({ response }) => response.status === 200).length, 9)
+  assert.match(await refusal(), /limit of 10 questions per minute/)
+  assert.equal(fetched.mock.callCount(), 10, 'a refused question reaches no model')
+  assert.equal(env.DB.sqlite.prepare('SELECT count(*) AS n FROM asked').get()!.n, 10)
+  const other = { 'CF-Connecting-IP': '198.51.100.9' }
+  assert.equal((await ask(question, other)).response.status, 200, 'another visitor is not held')
+
+  env.DB.sqlite.exec('UPDATE asked SET at = at - 120')
+  assert.equal((await ask(question)).response.status, 200, 'a minute later')
+  earlier(39, 120)
+  assert.match(await refusal(), /limit of 50 questions per hour/)
+  env.DB.sqlite.exec('UPDATE asked SET at = at - 3600')
+  earlier(450, 7200)
+  assert.match(await refusal(), /limit of 500 questions per day/)
+  env.DB.sqlite.exec('UPDATE asked SET at = at - 86400')
+  earlier(500, 2 * 86_400)
+  assert.match(await refusal(), /limit of 1000 questions per week/)
+  env.DB.sqlite.exec('UPDATE asked SET at = at - 604800')
+  assert.equal((await ask(question)).response.status, 200, 'a week later')
+})
+
+test('counts the addresses of one IPv6 network as one visitor', async () => {
+  mock.method(globalThis, 'fetch', async () => modelReply(['Hi [1].']))
+  assert.equal(network('2405:201:a:1f:aaaa:bbbb:cccc:dddd'), '2405:201:a:1f')
+  assert.equal(network('2405:0201:000A:001F::1'), '2405:201:a:1f')
+  assert.equal(network('2001:db8::1'), '2001:db8:0:0')
+  assert.equal(network('::1'), '0:0:0:0')
+  assert.equal(network('203.0.113.7'), '203.0.113.7')
+  for (let i = 0; i < 10; i++) {
+    const from = { 'CF-Connecting-IP': `2405:201:a:1f::${i + 1}` }
+    assert.equal((await ask({ question: 'postgres cdc' }, from)).response.status, 200)
+  }
+  const next = await ask({ question: 'postgres cdc' }, { 'CF-Connecting-IP': '2405:201:a:1f::ff' })
+  assert.equal(next.response.status, 429)
+  const neighbour = { 'CF-Connecting-IP': '2405:201:a:20::1' }
+  assert.equal((await ask({ question: 'postgres cdc' }, neighbour)).response.status, 200)
+})
+
+test('answers when the questions cannot be counted', async () => {
+  mock.method(globalThis, 'fetch', async () => modelReply(['Hi [1].']))
+  mock.method(console, 'error', () => {})
+  env.DB.sqlite.exec('DROP TABLE asked')
+  assert.equal((await ask({ question: 'postgres cdc' })).response.status, 200)
 })
 
 test('stops answering when the day has cost its budget, and starts again the next day', async () => {

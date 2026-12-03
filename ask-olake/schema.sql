@@ -52,3 +52,10 @@ CREATE TABLE IF NOT EXISTS questions (
   reason TEXT
 );
 CREATE INDEX IF NOT EXISTS questions_at ON questions (at);
+
+-- One row per question asked, to hold a visitor to the limits in src/guard.ts. `who` is a hash of
+-- the visitor's network or Slack user. It is kept when the index is replaced, and a row is of no
+-- use after a week, the longest limit.
+CREATE TABLE IF NOT EXISTS asked (who TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS asked_who_at ON asked (who, at);
+DELETE FROM asked WHERE at <= unixepoch() - 604800;
