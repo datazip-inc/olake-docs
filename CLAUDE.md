@@ -13,6 +13,10 @@ Docusaurus site for olake.io (docs, blog, `/compare`, `/learn`, customer stories
 
 Local checks are `npm run lint:content`, `npm run typecheck` and a `CI=true` build. Commit and push only when asked.
 
+## Blog list order
+
+A post in `blog/` with `promote: true` in its front matter is pinned to the top of `/blog/`, whatever its date (`src/plugins/blog-plugin.js`). At most 9 are pinned, newest first: the first 6 fill page 1 and the other 3 open page 2. With more than 9, the newest 9 are pinned and the build warns, so remove the flag from one post when promoting another. All other posts follow by date. Every listed post dated 2026-12-01 or later must set `promote`, or the build fails: `true` for an engineering post (deep dive, architecture, benchmark, how-to we built or ran), `false` for an SEO post (alternatives, X vs Y, "what is ..."). Do not add `promote: false` to older posts, because the edit changes their sitemap date. Tag, author and archive pages, the RSS feed and prev/next links stay in plain date order.
+
 ## Integration ("X to Y") pages: docs/integrations/
 
 One page per (source, query engine) pair, each backed by a pipeline that was actually run. The data layer and shared blocks keep the pages consistent; the page itself holds only what is unique to the pair.
