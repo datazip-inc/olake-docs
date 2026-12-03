@@ -72,6 +72,9 @@ const within = ({ seconds }: { seconds: number }) => `at > unixepoch() - ${secon
  * from a new one each time, so its first four groups stand for the visitor. IPv4 is kept as it is.
  */
 export function network(address: string): string {
+  // An IPv4 address, also when it is written inside an IPv6 one ("::ffff:203.0.113.7").
+  const v4 = /(?:^|:)(\d+\.\d+\.\d+\.\d+)$/.exec(address)
+  if (v4) return v4[1]
   if (!address.includes(':')) return address
   const [head, tail] = address.toLowerCase().split('::')
   const groups = head.split(':').filter(Boolean)

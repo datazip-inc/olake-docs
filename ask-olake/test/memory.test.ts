@@ -44,10 +44,15 @@ test('rewrites a follow-up from the summary and the earlier turns', async () => 
 
 test('keeps a question that stands alone as asked, when the model says so or fails', async () => {
   mock.method(globalThis, 'fetch', async () => modelReply(['SAME']))
-  assert.equal(
-    await standalone('What is the state file?', turns(1), '', call),
-    'What is the state file?'
-  )
+  // "that", "there" and "it" in a full question point at nothing said earlier.
+  for (const question of [
+    'What is the state file?',
+    'pg wal_level?',
+    'Can I install OLake on a server that has no internet access?',
+    'Is there an API for OLake UI?',
+    'Spark says it cannot find the Iceberg catalog.'
+  ])
+    assert.equal(await standalone(question, turns(1), '', call), question)
   mock.restoreAll()
   mock.method(globalThis, 'fetch', async () => new Response('down', { status: 502 }))
   assert.equal(
@@ -63,7 +68,8 @@ test('searches a follow-up that points back with the question before it, when th
     for (const followUp of [
       'so upload is available or not ?',
       'is it supported?',
-      'and for MySQL?'
+      'and for MySQL?',
+      'how do I fix that?'
     ])
       assert.equal(await standalone(followUp, turns(2), '', call), `${followUp} (about: ${before})`)
     mock.restoreAll()

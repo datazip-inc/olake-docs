@@ -247,6 +247,7 @@ test('counts the addresses of one IPv6 network as one visitor', async () => {
   assert.equal(network('2001:db8::1'), '2001:db8:0:0')
   assert.equal(network('::1'), '0:0:0:0')
   assert.equal(network('203.0.113.7'), '203.0.113.7')
+  assert.equal(network('::ffff:203.0.113.7'), '203.0.113.7', 'an IPv4 address inside an IPv6 one')
   for (let i = 0; i < 10; i++) {
     const from = { 'CF-Connecting-IP': `2405:201:a:1f::${i + 1}` }
     assert.equal((await ask({ question: 'postgres cdc' }, from)).response.status, 200)
