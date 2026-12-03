@@ -101,3 +101,20 @@ test('refuses what is not a request it knows', async () => {
   const get = await mcp(new Request('https://api.test/mcp'), newEnv())
   assert.equal(get.status, 405)
 })
+
+test('does not give out source code', async () => {
+  const env = {
+    DB: testDb([
+      {
+        url: 'https://github.com/datazip-inc/olake-go/blob/HEAD/drivers/mysql/binlog.go#L4',
+        title: 'olake-go source code / drivers/mysql/binlog.go > func readBinlog',
+        text: '```go\nfunc readBinlog() {}\n```'
+      },
+      { url: 'https://olake.io/docs/mysql/#cdc', title: 'MySQL > CDC', text: 'Enable the binlog.' }
+    ]),
+    RATE_LIMIT: { limit: async () => ({ success: true }) }
+  } as unknown as Env
+  const { body } = await send(call('readBinlog binlog'), env)
+  assert.match(body.result.content[0].text, /Enable the binlog/)
+  assert.doesNotMatch(body.result.content[0].text, /func readBinlog|source code/)
+})

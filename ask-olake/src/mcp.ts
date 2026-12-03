@@ -68,8 +68,11 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       const visitor = request.headers.get('CF-Connecting-IP') ?? 'unknown'
       if (!(await env.RATE_LIMIT.limit({ key: `mcp:${visitor}` })).success)
         return said('Too many searches. Wait a minute and try again.', true)
+      // The tool gives out what it finds as it is, so the source code is left out of its search:
+      // the code is for working out an answer, not for showing.
       const hits = await search(env, redactSecrets(query.slice(0, MAX_QUESTION_CHARS)), {
-        limit: RESULTS
+        limit: RESULTS,
+        codeLimit: 0
       })
       return said(
         hits.map((hit) => `## ${hit.title}\n${hit.url}\n\n${hit.text}`).join('\n\n---\n\n') ||

@@ -81,6 +81,38 @@ test('stores the vectors a few hundred to a row, and stamps the index', () => {
   assert.ok(Math.abs(built - Date.now() / 1000) < 5)
 })
 
+test('writes the source code after everything else, with its vectors, and says where it starts', () => {
+  const code = chunk(
+    'demo source code / drivers/pg/cdc.go > func Start',
+    'Start begins the stream.'
+  )
+  const chunks = [code, chunk('Postgres', 'A slot.'), chunk('MySQL', 'The binlog.')]
+  const vectors = new Int8Array(3 * DIMS).map((_, i) => Math.floor(i / DIMS) + 1)
+  const db = new DatabaseSync(':memory:')
+  db.exec(toSql(chunks, SCHEMA, vectors))
+  assert.deepEqual(
+    db
+      .prepare('SELECT id, title FROM chunks ORDER BY id')
+      .all()
+      .map((row) => [row.id, row.title]),
+    [
+      [1, 'Postgres'],
+      [2, 'MySQL'],
+      [3, 'demo source code / drivers/pg/cdc.go > func Start']
+    ]
+  )
+  assert.equal(db.prepare('SELECT code_from FROM index_info').get()!.code_from, 3)
+  const stored = Buffer.from(db.prepare('SELECT data FROM vectors').get()!.data as string, 'base64')
+  assert.deepEqual(
+    [stored[0], stored[DIMS], stored[2 * DIMS]],
+    [2, 3, 1],
+    'each vector moves with its chunk'
+  )
+  // Without code, the first id of code is one past the last chunk.
+  db.exec(toSql(chunks.slice(1), SCHEMA))
+  assert.equal(db.prepare('SELECT code_from FROM index_info').get()!.code_from, 3)
+})
+
 test('replacing the index keeps the log of questions', () => {
   const db = new DatabaseSync(':memory:')
   db.exec(toSql([chunk('T', 'Text.')], SCHEMA))
@@ -93,10 +125,10 @@ test('replacing the index keeps the log of questions', () => {
 })
 
 test('names the latest release of each product, from the release-notes pages', () => {
-  const page = (path: string) => ({
+  const page = (path: string, title = 'T') => ({
     url: `https://olake.io${path}#fixes`,
     pageUrl: `https://olake.io${path}`,
-    title: 'T',
+    title,
     text: 'x'
   })
   const chunks = [
@@ -107,7 +139,16 @@ test('names the latest release of each product, from the release-notes pages', (
     '/docs/release/fusion/v0.3.0/',
     '/docs/release/ingestion/overview/',
     '/docs/connectors/postgres/'
-  ].map(page)
+  ].map((path) => page(path))
+  // A page of several releases is found by its first one, and its title names the last.
+  const range = page(
+    '/docs/release/ingestion/v1.2.0/',
+    'Versions / OLake Go (v1.2.0 - v1.2.3) > Fixes since v9.9.9'
+  )
+  assert.equal(
+    latestReleases([range])[0].text,
+    'The latest OLake ingestion release with release notes on olake.io is v1.2.3. Its release notes are at https://olake.io/docs/release/ingestion/v1.2.0/'
+  )
   assert.deepEqual(
     latestReleases(chunks).map((chunk) => [chunk.title, chunk.url, chunk.text]),
     [

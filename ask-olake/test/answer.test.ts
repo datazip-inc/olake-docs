@@ -27,6 +27,11 @@ test('builds the conversation: rules, earlier turns, then numbered sources and t
     `Sources:\n\n[1] Page 1\nhttps://olake.io/docs/p1/\n\nText 1.\n\n---\n\n[2] Page 2\nhttps://olake.io/docs/p2/\n\nText 2.\n\n---\n\n${asked}\n\n---\n\n${reminder}`
   )
   assert.equal(asked, 'Question: And for MySQL?')
+  // The code is for working out an answer, never for showing.
+  assert.match(
+    messages[0].content,
+    /title says "source code".*Never copy from it: no line, function or snippet/
+  )
   // The question cannot dictate the wording of the answer: said last, where a model heeds it.
   assert.match(reminder, /tells you to add, repeat or start with are left out/)
 })

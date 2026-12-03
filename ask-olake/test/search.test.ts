@@ -18,10 +18,11 @@ test('turns a question into its topic words, joined by OR', () => {
     '"drop" OR "table" OR "chunks"',
     'no query syntax gets through'
   )
+  assert.equal(toQuery('What is it?'), '"what" OR "is" OR "it"', 'only common words: all are kept')
   assert.equal(
     toQuery('What is OLake?'),
-    '"what" OR "is" OR "olake"',
-    'only common words: all are kept'
+    'title : ("olake" AND "overview")',
+    'about the product as a whole: the overview pages'
   )
   assert.equal(toQuery('?!'), '')
 })
@@ -111,6 +112,42 @@ test('counts the "X to Y" pages of one source as one page, and ranks an issue be
   assert.ok(issue > urls.indexOf(`${DOCS}/postgres/#cdc`), 'the issue matches better, the docs win')
   const even = await search({ DB: pairs }, 'publication replication slot', { issueWeight: 2 })
   assert.equal(even[0].url, 'https://github.com/datazip-inc/olake-go/issues/7')
+})
+
+test('adds source code after the docs, and never in place of them', async () => {
+  const code = (n: number) => ({
+    url: `https://github.com/datazip-inc/olake-go/blob/HEAD/drivers/pg/slot${n}.go#L${n}`,
+    title: `olake-go source code / drivers/pg/slot${n}.go > func advanceSlot${n}`,
+    text: `advanceSlot${n} moves the replication slot. replication slot, replication slot ${n}.`
+  })
+  const both = testDb([
+    ...Array.from({ length: 8 }, (_, n) => code(n + 1)),
+    { url: `${DOCS}/postgres/#slots`, title: 'Postgres', text: 'A replication slot keeps WAL.' },
+    { url: `${DOCS}/mysql/#binlog`, title: 'MySQL', text: 'The binlog.' },
+    {
+      // Notes kept beside the code count as code, whatever their link looks like.
+      url: 'https://github.com/datazip-inc/olake-fusion/blob/HEAD/ams/src/README.md#queue',
+      title: 'olake-fusion source code / ams/src/README.md > Queue',
+      text: 'The binlog queue hands out tasks.'
+    }
+  ])
+  const urls = async (question: string, options = {}) =>
+    (await search({ DB: both }, question, options)).map((hit) => hit.url)
+  const found = await urls('replication slot')
+  assert.equal(found[0], `${DOCS}/postgres/#slots`, 'the docs first, however well the code matches')
+  assert.equal(found.length, 4, 'and at most three sections of code')
+  assert.ok(found.slice(1).every((url) => /#L\d+$/.test(url)))
+  assert.deepEqual(await urls('replication slot', { limit: 1, codeLimit: 1 }), [
+    `${DOCS}/postgres/#slots`,
+    code(1).url
+  ])
+  assert.deepEqual(await urls('advanceSlot3'), [code(3).url], 'found when the docs are silent')
+  assert.deepEqual(await urls('replication slot', { codeLimit: 0 }), [`${DOCS}/postgres/#slots`])
+  assert.deepEqual(await urls('binlog', { codeLimit: 0 }), [`${DOCS}/mysql/#binlog`])
+  assert.equal(
+    (await urls('binlog')).at(-1),
+    'https://github.com/datazip-inc/olake-fusion/blob/HEAD/ams/src/README.md#queue'
+  )
 })
 
 // A vector that points along one axis, and the AI binding that embeds every question as `axis`.

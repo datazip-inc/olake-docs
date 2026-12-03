@@ -27,8 +27,10 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(
 -- share a row so that the Worker reads a few dozen rows, not thousands, when it starts.
 CREATE TABLE vectors (first_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 
--- When this index was loaded. A running Worker sees from it that its copy of the vectors is old.
-CREATE TABLE index_info (built INTEGER NOT NULL);
+-- When this index was loaded: a running Worker sees from it that its copy of the vectors is old.
+-- And the id of the first chunk of source code. The code comes after all other chunks, so the
+-- search tells the two apart by id, without reading a row.
+CREATE TABLE index_info (built INTEGER NOT NULL, code_from INTEGER NOT NULL);
 
 -- What was asked and answered, by the website widget and the Slack bot. It is kept when the index
 -- is replaced. Questions are stored with credentials masked, and with nothing about who asked.
