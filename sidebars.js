@@ -381,7 +381,6 @@ const fusionDocSidebar = {
       items: [
         { type: 'doc', id: 'fusion/install/kubernetes-fusion-only', label: 'Fusion Only' },
         { type: 'doc', id: 'fusion/install/kubernetes-compaction', label: 'Fusion + OLake Go' },
-        { type: 'doc', id: 'fusion/install/kubernetes-configuration', label: 'Configuration' },
       ],
     },
 
