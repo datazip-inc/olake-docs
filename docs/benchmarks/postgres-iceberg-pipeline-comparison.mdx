@@ -23,7 +23,7 @@ Every result is a **single run**. Treat differences under about 15% as noise. Th
 | --- | --- |
 | **OLake Go** | One process that reads Postgres and writes Iceberg. It exits when the sync is done. |
 | **Debezium + Kafka + Iceberg sink** | Debezium 3.0.8 reads Postgres into Kafka. The Kafka Connect Iceberg sink (older Tabular build 0.6.19) writes Iceberg. |
-| **Flink** | One Flink job, in SQL mode. The Flink CDC connector reads Postgres and the Iceberg Flink connector writes Iceberg. No Kafka. |
+| **Flink** | One Flink job, in SQL mode. The Flink CDC connector reads Postgres and the Iceberg Flink connector writes Iceberg. No Kafka. SQL mode does not support schema evolution. Flink's YAML pipeline mode does. |
 | **Debezium + Kafka + Spark** | Debezium reads Postgres into Kafka. Spark Structured Streaming writes Iceberg. |
 
 ## Workload
@@ -78,21 +78,44 @@ The **same source table and compute** were used for all four pipelines.
 
 ## Resource Utilization
 
-| Metric | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
+### Memory
+
+Peak memory is the highest memory use seen during the run. Each pipeline had a 32 GB limit. Lower is better.
+
+| Phase | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
 | --- | ---: | ---: | ---: | ---: |
-| Peak memory, full load (GB) | 5.4 | 14.2 | 21.3 | 23.1 |
-| Peak memory, CDC (GB) | 1.2 | 9.8 | 16.5 | 23.9 |
-| CPU per 1M rows, full load (core-seconds) | 41 | 21 | 24 | 39 |
-| CPU per 1M rows, CDC (core-seconds) | 48 | 29 | 21 | 17 |
-| Services running between syncs | 0 | 2 | 2 | 3 |
-| Data files written | 11 | 19 | 128 | 304 |
+| Full load, peak memory (GB) | 5.4 | 14.2 | 21.3 | 23.1 |
+| CDC, peak memory (GB) | 1.2 | 9.8 | 16.5 | 23.9 |
+
+**Key observation:** OLake Go had the lowest peak memory in both phases.
+
+### CPU
+
+This table shows the **total CPU work needed to move 1,000,000 rows**. The unit is the core-second: one CPU core fully busy for one second. Lower is better.
+
+Example: OLake Go shows 41 on full load. Moving 1,000,000 rows took the same CPU work as one core busy for 41 seconds.
+
+| Phase | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
+| --- | ---: | ---: | ---: | ---: |
+| Full load (core-seconds per 1M rows) | 41 | 21 | 24 | 39 |
+| CDC (core-seconds per 1M rows) | 48 | 29 | 21 | 17 |
 
 **Key observations:**
 
-- OLake Go had the lowest peak memory in both phases.
-- OLake Go used the most CPU per row in both phases. CPU figures are rough, from 8 to 37 samples per run. On full load, 21 and 24 are within noise of each other, and so are 39 and 41.
-- OLake Go exits after a sync. The other three keep services running between syncs: Flink keeps a JobManager and a TaskManager, the Debezium pipelines keep Kafka and Kafka Connect, and the Spark pipeline also keeps Spark. Their idle cost was not measured.
-- Total cost was not measured. A money figure needs a machine price, running hours per day and data volume.
+- **This number is not speed.** Debezium + Kafka + Iceberg sink has the lowest number on full load (21) and was also the slowest (444 s). It used few cores for a long time. OLake Go used many cores for a short time (129 s).
+- **Full load:** Debezium + Kafka + Iceberg sink (21) and Flink (24) needed less CPU work. Debezium + Kafka + Spark (39) and OLake Go (41) needed more.
+- **CDC:** OLake Go needed the most CPU work (48). The other three needed between 17 and 29.
+- **The numbers are estimates.** CPU was sampled only 8 to 37 times in each run. A small gap, such as 21 against 24 or 39 against 41, is not a real difference.
+- **When it matters:** CPU work decides cost when you pay per core used. When you rent a fixed machine by the hour, run time decides cost.
+
+### Services and Files
+
+| Metric | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
+| --- | ---: | ---: | ---: | ---: |
+| Services running between syncs | 0 | 2 | 2 | 3 |
+| Data files written | 11 | 19 | 128 | 304 |
+
+**Key observation:** OLake Go exits after a sync. The other three keep services running between syncs: Flink keeps a JobManager and a TaskManager, the Debezium pipelines keep Kafka and Kafka Connect, and the Spark pipeline also keeps Spark.
 
 ## Data Correctness
 
@@ -118,7 +141,7 @@ These tests used a separate 1,000,000-row table with every pipeline in upsert mo
 | Deleted rows | Kept as rows with `_op_type = 'd'` | Removed | Removed | Removed |
 | Delete files written | Equality by default. Position or deletion vectors with `update_type` | Equality | Equality | Position |
 | Removing equality deletes | Built in: set `update_type = pos`, the next sync rewrites them | Separate Spark maintenance job | Separate Spark maintenance job | Not needed |
-| New source column | Added automatically | Added with `evolve-schema-enabled=true` | Dropped silently, job kept running | Dropped silently, job kept running |
+| New source column | Added automatically | Added with `evolve-schema-enabled=true` | Dropped silently in SQL mode, job kept running | Dropped silently, job kept running |
 | Decimal column in Iceberg | decimal | double | decimal | double |
 | Source `NOT NULL` kept | No | Yes | Key column only | No |
 | Extra columns added to the table | 5 OLake columns | None | None | None |
@@ -128,8 +151,7 @@ These tests used a separate 1,000,000-row table with every pipeline in upsert mo
 
 - OLake Go keeps each deleted source row as a row with `_op_type = 'd'`. A reader gets the source row count with `WHERE _op_type <> 'd'`.
 - The Kafka Iceberg sink result is for the older Tabular build. The current Apache sink only appends, so it has no upsert or delete handling.
-- Flink ran in SQL mode, where the column list is fixed in the job. Flink documents schema evolution for its YAML pipeline mode, which was not run here.
-- Only an added column was tested. Dropped, renamed and retyped columns were not.
+- **Flink has two modes.** This benchmark ran Flink in SQL mode. SQL mode does not support schema evolution: the column list is fixed in the job, so a new source column is dropped. Flink's YAML pipeline mode does support schema evolution, according to the Flink CDC documentation.
 
 ## Query Engine Reads
 
