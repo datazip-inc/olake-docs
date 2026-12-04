@@ -1,264 +1,528 @@
 ---
 slug: binlogs
-title: "What Are MySQL Binlogs? Types, Replication, Recovery"
-description: "MySQL binlogs record every data change. Learn the statement, row and mixed formats, how replication and point-in-time recovery use them, and key pitfalls."
+title: "What Is the MySQL Binlog? CDC Setup, Formats, 5.7 to 8.4"
+description: "What the MySQL binary log records and how to set it up for CDC: log_bin, ROW format, row image, RDS and Aurora, and MySQL 8.4, tested on 5.7 to 8.4."
 image: /img/blog/cover/binlogs-cover.webp
 authors: [priyansh]
 tags: [olake, thought-leadership]
 ---
 
-## What Are Binlogs?
+## What Are MySQL Binlogs? {/* #what-are-binlogs */}
 
-![What are MySQL binlogs?' with the MySQL logo and a binlog icon](/img/blog/cover/binlogs-cover.webp)
+![What are MySQL binlogs? Cover with the MySQL logo and a binlog icon](/img/blog/cover/binlogs-cover.webp)
 
+The MySQL binary log, or binlog, is a numbered series of files in which the server records the changes made to its tables and its schema, in the order they were committed. Each change is written either as the SQL statement or as the rows before and after it, and replicas, change data capture (CDC) tools and point-in-time recovery all read those files. A CDC tool needs binary logging on, with `binlog_format = ROW` and `binlog_row_image = FULL`, and this page shows what each setting writes on MySQL 5.7, 8.0 and 8.4.
 
-### What Are Binlogs?
-Binary logs in [MySQL](/blog/mysql-apache-iceberg-replication) are files that log all changes made to your database. These logs record every operation that modifies data (like `INSERT`, `UPDATE`, `DELETE` statements). They don't log `SELECT` statements or other read-only operations.
+**Disclosure.** This page is written by the team behind [OLake Go](/docs/), which reads MySQL change logs. The steps apply to any tool that reads them and need nothing from OLake Go. OLake is not affiliated with Oracle.
 
-Binary logs in MySQL are a feature that allows the recording of all changes made to the database in a structured binary format. The binary log files contain a chronological record of SQL statements or row-level changes that modify the data in the database. They are primarily used for tasks such as replication, point-in-time recovery, auditing, and data analysis.
+Every output quoted below was printed by a lab on MySQL 5.7.44, 8.0.46 and 8.4.13 on 29 November 2026, with Debezium 1.9.7 and 3.7.1 as readers. The Amazon Relational Database Service (RDS) and Aurora outputs come from runs on 23 November 2026, and anything else is quoted from the documentation it links, with the month it was checked ([how this page was tested](#how-tested)).
 
+<TLDR title='Key takeaways'>
 
-### Why Do We Need Binlogs?
-- **Replication:** Binlogs are essential for MySQL replication, where one database (the master) copies its data to one or more other databases (the slaves). The master records every change in the binlog, and the slaves replay those changes to stay in sync.
-- **Point-in-Time Recovery:** If your database crashes or you accidentally delete some data, binlogs can help you restore your database to the exact state it was in at a specific time, just before the problem occurred.
-- **Auditing and Data Analysis:** You can analyze binlogs to see exactly what changes were made and when. This can be useful for auditing purposes or tracking down when and how data was modified.
+- MySQL 8.0.46 and 8.4.13 start with what a CDC tool needs: binary logging on, `binlog_format = ROW` and `binlog_row_image = FULL`. MySQL 5.7.44 needs `log-bin` and `server-id` in its option file and a restart.
+- With ROW and FULL, every change is in the log as the whole row before and after it. `mysqlbinlog -v` printed every value of 8 rows that a mistaken `DELETE` had removed, and a backup plus the log brought all of them back.
+- On Amazon RDS and Aurora a parameter group holds these settings. A new Aurora cluster writes no binary log until `binlog_format` is set in its cluster parameter group and the writer is rebooted, which took under a minute.
 
-### How Do Binlogs Work?
-1. **Recording Changes:**
-   When you make a change to the database, MySQL first writes that change to the binlog before applying it to the database. This ensures that the change is logged even if the database crashes right after the operation.
+</TLDR>
 
-2. **Log Structure:**
-   The binlog doesn’t just store the raw SQL commands. Instead, it stores a more efficient, binary-encoded version of the operations. This might be the exact SQL statement or the specific row-level changes, depending on your binlog format (which can be statement-based, row-based, or mixed).
+## The settings in short {/* #short-answer */}
 
-3. **Binlog Files:**
-   The changes are stored in a series of binlog files, each with a sequential number. As changes accumulate, new files are created. You can configure how often new binlog files are generated and how long they are retained.
+On a server you run yourself, put these lines in the option file and restart MySQL. They are the lab's [`mysql/cdc.cnf`](https://github.com/datazip-inc/olake-docs/blob/master/labs/runbooks/mysql/binlog-cdc-setup/mysql/cdc.cnf):
 
-4. **Replication:**
-   If you have replication set up, the slave servers read these binlog files and apply the changes to their own databases. This keeps them in sync with the master server.
+```ini
+[mysqld]
+server-id        = 1
+log-bin          = mysql-bin
+binlog_format    = ROW
+binlog_row_image = FULL
+```
 
-5. **Recovery:**
-   In case you need to recover data to a specific point in time, you can use the binlogs to "replay" all the changes up to that exact moment. This allows you to restore your database to a precise state before a problem occurred.
+Then check them. With this file, MySQL 5.7.44, 8.0.46 and 8.4.13 all returned the same four values:
 
+```sql
+SHOW GLOBAL VARIABLES WHERE Variable_name IN ('log_bin', 'server_id', 'binlog_format', 'binlog_row_image');
+```
 
-#### Question: Do binlogs store only the sql commands? or the data from database itself as you said it can be used if we want recovery ?
+```text
+| binlog_format    | ROW  |
+| binlog_row_image | FULL |
+| log_bin          | ON   |
+| server_id        | 1    |
+```
 
-Great question! Binlogs in MySQL can store different types of information depending on the binlog format you choose: **statement-based**, **row-based**, or **mixed**. Let's break down what this means.
+On Amazon RDS and Aurora the same values are set in a parameter group instead, as [shown below](#rds-aurora).
 
-### 1. Statement-Based Logging:
-- **What It Stores:** Only the SQL commands themselves.
-- **How It Works:** When you make a change to the database, MySQL logs the actual SQL statement (e.g., `UPDATE users SET age = 30 WHERE id = 5;`). During replication or recovery, MySQL will re-execute this SQL statement on the slave server or during recovery.
-- **Advantages:** It uses less space because it only logs the statements.
-- **Disadvantages:** Some statements can behave differently on the slave if the data isn't exactly the same, leading to potential inconsistencies.
+## Default settings by version {/* #defaults */}
 
-### 2. Row-Based Logging:
-- **What It Stores:** The actual data changes made to each row.
-- **How It Works:** Instead of logging the SQL statement, MySQL logs the exact changes to each row. For example, if the SQL command `UPDATE users SET age = 30 WHERE id = 5;` is executed, the binlog will store that the `age` field for the row with `id = 5` was changed from `25` to `30`.
-- **Advantages:** It's more precise because it logs the exact data changes, which ensures consistency across replicas, regardless of the data state on the slave.
-- **Disadvantages:** It uses more space because it logs every row change.
+The lab started each version with no binary log options at all. These are the values it printed:
 
-### 3. Mixed Logging:
-- **What It Stores:** A combination of both statement-based and row-based logs.
-- **How It Works:** MySQL decides on a case-by-case basis whether to log the SQL statement or the actual row changes. For example, it might use statement-based logging for simple updates but switch to row-based logging for more complex operations that might not replicate correctly with just the SQL command.
-- **Advantages:** Provides a balance between space efficiency and accuracy.
-- **Disadvantages:** It can be harder to predict exactly how much space it will use.
+| Variable | 8.4.13 | 8.0.46 | 5.7.44 |
+| --- | --- | --- | --- |
+| `log_bin` | ON | ON | OFF |
+| File names | `binlog.000001` and up | `binlog.000001` and up | none |
+| `server_id` | 1 | 1 | 0 |
+| `binlog_format` | ROW | ROW | ROW |
+| `binlog_row_image` | FULL | FULL | FULL |
+| `binlog_row_metadata` | MINIMAL | MINIMAL | does not exist |
+| `binlog_checksum` | CRC32 | CRC32 | CRC32 |
+| `sync_binlog` | 1 | 1 | 1 |
+| `max_binlog_size` | 1073741824 | 1073741824 | 1073741824 |
+| `binlog_expire_logs_seconds` | 2592000 | 2592000 | does not exist |
+| `expire_logs_days` | does not exist | 0 | 0 |
+| `log_replica_updates` (`log_slave_updates` on 5.7) | ON | ON | OFF |
+| `binlog_transaction_compression` | OFF | OFF | does not exist |
 
-### Binlogs and Recovery:
-When you want to use binlogs for recovery, it's not just about re-executing SQL commands. If you're using row-based or mixed logging, the binlogs will have the exact data changes (not just the commands), allowing you to restore the database to a specific state very accurately.
+"Does not exist" means `SELECT @@GLOBAL.` with that name returned `ERROR 1193 (HY000): Unknown system variable`.
 
-- **For example:** If you accidentally delete a bunch of rows, you can replay the binlogs up to the point just before the deletion occurred, restoring the deleted rows.
+## Turn on binary logging {/* #log-bin */}
 
-### Imp Points:
-- **Statement-Based Logging:** Stores SQL commands.
-- **Row-Based Logging:** Stores the actual data changes.
-- **Mixed Logging:** Uses a combination of both.
+### ERROR 1381: You are not using binary logging {/* #error-1381 */}
 
-So, binlogs can indeed store more than just SQL commands—they can store the actual data changes, depending on the logging format, which is why they’re powerful for accurate replication and recovery.
+With binary logging off, which is the 5.7 default and what `skip-log-bin` does on 8.0 and 8.4, the statements that list the log fail or return nothing. `SHOW BINARY LOGS` printed this on all three versions:
 
+```text
+ERROR 1381 (HY000): You are not using binary logging
+```
 
-#### Question: So I have lost data here, how will i get the data back from binlogs? as you said that row based logging stores the data changes only and not my entire data, lets says customer address data which i ingested, right? 
+`SHOW BINARY LOG STATUS` on 8.4 and `SHOW MASTER STATUS` on 8.0 and 5.7 returned an empty result. Debezium reported the same condition in its own words, as the [CDC messages](#cdc-messages) table shows.
 
+### log_bin needs a restart {/* #log-bin-restart */}
 
-You're right to dig deeper into this, as it can be a bit confusing. Let's clarify how binlogs work in the context of data recovery, especially when data is lost.
+`log_bin` cannot be changed on a running server:
 
-### Understanding Row-Based Logging in Recovery
+```text
+ERROR 1238 (HY000): Variable 'log_bin' is a read only variable
+```
 
-When I mentioned that row-based logging stores "data changes," this includes the *exact values* before and after a change. This is crucial for recovery. Here's how it works:
+`SET GLOBAL log_bin = ON` returned it on all three versions, and so did `SET PERSIST log_bin = ON` on 8.0 and 8.4. Add `log-bin` to the `[mysqld]` section of the option file and restart. The lab's server then listed `mysql-bin.000001` in `SHOW BINARY LOGS`.
 
-1. **Before the Deletion:**
-   - Suppose you have a customer with an address stored in your database.
-   - The row might look like this:
-     ```sql
-     id: 1, name: "John Doe", address: "123 Elm St"
-     ```
-   - This row is stored in the database.
+### MySQL 5.7 also needs server-id {/* #server-id */}
 
-2. **Accidental Deletion:**
-   - You accidentally run a command like:
-     ```sql
-     DELETE FROM customers WHERE id = 1;
-     ```
-   - This deletes the row from the database.
+On 5.7.44, an option file with `log-bin` and no `server-id` stopped the server during start-up:
 
-3. **Row-Based Logging:**
-   - When this deletion occurs, if you’re using row-based logging, the binlog records the change by noting that the row with `id: 1` was deleted. 
-   - Crucially, the binlog entry includes the *exact* data of the deleted row (`id: 1, name: "John Doe", address: "123 Elm St"`) before the deletion.
+```text
+[ERROR] You have enabled the binary log, but you haven't provided the mandatory server-id. Please refer to the proper server start-up parameters documentation
+```
 
-### Recovering the Deleted Data
+MySQL 8.0.46 and 8.4.13 started with the same file and used `server_id` 1.
 
-To recover from this accidental deletion using the binlogs, you would:
+## Set binlog_format and binlog_row_image {/* #set-row-format */}
 
-1. **Restore the Database to a Previous Backup:**
-   - Ideally, you have a recent backup of your database. You restore the database from this backup. The backup would be up to the point before the deletion.
+All three versions default to ROW and FULL, so these two lines in the option file only guard against a changed default. On 8.0.46 and 8.4.13 the `binlog_format` line made the server log this warning at every start, and 5.7.44 logged none:
 
-2. **Replay the Binlogs:**
-   - After restoring the backup, you apply the binlogs, which contain all changes made since the backup.
-   - You stop replaying the binlogs right *before* the deletion occurs.
-   - This restores your database to the state it was in just before the deletion, with all the data intact, including the customer address that was deleted.
+```text
+[Warning] [MY-011070] [Server] 'binlog_format' is deprecated and will be removed in a future release.
+```
 
-### What If There’s No Backup?
+Both variables can also be changed with `SET GLOBAL` while the server runs. The lab did that for the Debezium cases below, and used the option file everywhere else.
 
-If you don’t have a recent backup, recovery becomes more complex, but the binlogs can still help:
+### Reading from a replica: log_replica_updates {/* #log-replica-updates */}
 
-- **Extracting Data from Binlogs:** If you have row-based binlogs, you can manually extract the deleted rows from the binlogs themselves since the logs contain the exact data that was deleted. Tools like `mysqlbinlog` can help you extract and replay specific events from the binlogs.
+A replica wrote the changes it applied to its own binary log only when `log_replica_updates` was on (`log_slave_updates` on 5.7). On 8.0.46 and 8.4.13 it was on by default, and the replica's own log held the row it had applied. On 5.7.44 it was off by default and the replica's log did not hold the row; after a restart with `log-slave-updates = ON` in its option file, the replica's log held the next one.
 
-- **Point-in-Time Recovery:** You could roll back the database to the exact point just before the deletion using the binlogs, essentially "undoing" the deletion.
+A reader connected to a 5.7 replica with the default setting therefore finds none of the replicated changes in that replica's log. AWS documents the same requirement for its Database Migration Service (DMS): "Set this parameter to `TRUE` if you are using a MySQL or MariaDB read-replica as a source" ([AWS DMS MySQL source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Nov 2026).
 
-### Key Points:
-- **Row-Based Binlogs:** They capture both the changes and the exact data before and after those changes. This allows you to restore deleted data.
-- **Backups:** Binlogs are most effective when used in conjunction with regular backups for comprehensive recovery.
-- **Recovery Process:** Restore from backup, then apply binlogs up to just before the unwanted changes.
+## Statement, row and mixed formats {/* #binlog-format */}
 
-So, even if you lose data, row-based binlogs can help you recover the exact data that was deleted because they store not just the fact that a row was deleted, but also what that row looked like before it was deleted.
+`binlog_format` decides whether an event holds the SQL statement or the rows it changed. The lab ran the same statements in one session under each format and read the result back with `SHOW BINLOG EVENTS` and `mysqlbinlog -v`.
 
-### Key Takeaways:
-- Binlogs are crucial for replication, recovery, and auditing.
-- They record every data-modifying operation in a binary format.
-- Binlogs allow you to replicate data across multiple servers and recover from mistakes or failures by replaying changes.
+| Format | What the log held | One `UPDATE` of 1,000 rows (8.4.13 / 8.0.46 / 5.7.44) |
+| --- | --- | --- |
+| STATEMENT | The statement text, as a `Query` event | 529 / 528 / 487 bytes |
+| MIXED | The statement text, except for the updates that called `UUID()` and `USER()`, which were written as rows | 529 / 528 / 487 bytes |
+| ROW | A `Table_map` event and `Update_rows` events that hold every changed row | 223,468 / 223,467 / 221,429 bytes, in 28 `Update_rows` events |
 
-Think of binlogs as a detailed diary that records everything that happens to your database, allowing you to replicate those events on other databases or roll back time to fix mistakes.
+The byte counts are the sizes of a file that held only that `UPDATE`.
 
+### What a row event holds {/* #row-event */}
 
-### Considerations:
-1. You can set limits on the size of each binlog file, so that we do not store a replication of data same as database in binlogs.
-2. We can limit retention period of log collection (say 7 days) after which it will automatically get deleted from storage.
+With ROW and the default `binlog_row_image = FULL`, the log keeps the whole row before and after the change, not only the column that changed. This is `UPDATE inventory.customers SET age = 30 WHERE id = 5` as `mysqlbinlog --base64-output=DECODE-ROWS -v` printed it on 8.4.13, where `@1` to `@5` are the table's columns in order:
 
+```text
+### UPDATE `inventory`.`customers`
+### WHERE
+###   @1=5
+###   @2='Omar Khan'
+###   @3='18 Park Ln'
+###   @4=25
+###   @5='vip'
+### SET
+###   @1=5
+###   @2='Omar Khan'
+###   @3='18 Park Ln'
+###   @4=30
+###   @5='vip'
+```
 
-### Comparing MySQL binary logs (binlogs) to Django migration files
+An `INSERT` carries only the row after the change (`### SET`), and a `DELETE` only the row before it (`### WHERE`), as the [recovery example](#point-in-time-recovery) shows.
 
-Comparing MySQL binary logs (binlogs) to Django migration files isn't entirely accurate, but there are some similarities worth noting.
+### Statement format and unsafe statements {/* #statement */}
 
-**Similarities:**
-- **Tracking Changes:** Both binlogs and Django migration files keep a record of changes made to the database. Binlogs record every change to the data (inserts, updates, deletes), while Django migration files track changes to the database schema (like creating or altering tables).
-- **Replayable Changes:** Just as you can apply Django migrations to bring a database schema to a specific state, you can use binlogs to replay data changes to restore the database to a specific point in time.
+With STATEMENT, `UPDATE ... SET notes = UUID()` and `UPDATE ... SET notes = USER()` were written as statements, and `SHOW WARNINGS` returned note 1592 for each on 8.0.46 and 8.4.13:
 
-**Differences:**
-- **Scope:** Binlogs capture every data change, not just schema changes. In contrast, Django migrations focus specifically on schema changes (like creating or modifying tables, fields, indexes, etc.).
-- **Purpose:** The primary purpose of binlogs is for replication and point-in-time recovery, while Django migrations are designed to manage the evolution of the database schema as the application evolves.
-- **Format:** Binlogs are in a binary format and require special tools to read, while Django migration files are human-readable Python scripts.
+```text
+Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. Statement is unsafe because it uses a system function that may return a different value on the replica.
+```
 
-So, while there's a conceptual overlap in tracking changes, binlogs and Django migration files serve different purposes and operate at different levels of the database management process.
+On 5.7.44 the note ends with `on the slave`. The note is only a warning: both updates ran and were logged as statements. A `DELETE` that matched no rows was also logged under STATEMENT and MIXED, while ROW logged nothing for it.
 
-## BinLogs: Things to consider
+### Mixed format {/* #mixed */}
 
-Let’s dive into some lesser-known but crucial aspects of MySQL binlogs that every data engineer should keep in mind. These insights can help you not only avoid pitfalls but also leverage binlogs more effectively in your data infrastructure.
+MIXED kept the plain `UPDATE` as a statement and switched to row events for the two updates that called `UUID()` and `USER()`. The MySQL manual lists the other cases that make it switch, among them `FOUND_ROWS()`, `ROW_COUNT()`, `LOAD_FILE()` and statements that refer to system variables ([Mixed Binary Logging Format](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log-mixed.html), checked Nov 2026).
 
-### 1. Binlog Expiration: A Silent Data Killer
-   - **What's the Deal?** MySQL automatically deletes old binlogs after a certain number of days (set by the `expire_logs_days` parameter). This can be a real problem if you’re not careful. Imagine needing to restore your database from a backup, only to find that the binlogs you need have been automatically deleted.
-   - **Why It Matters:** Always monitor and manage binlog expiration settings, especially if you rely on them for replication or recovery. You don’t want to be caught off guard with missing logs.
+### binlog_format is deprecated {/* #binlog-format-deprecated */}
 
-### 2. Binlog Impact on Performance
-   - **What's the Deal?** Writing to binlogs isn’t free—there’s a performance overhead involved. The more intensive your logging (especially with row-based logging), the more it can slow down your write operations.
-   - **Why It Matters:** If you’re running a high-transaction environment, keep an eye on the performance hit from binlogging. Tuning your `sync_binlog` setting can help balance performance with data safety.
+On 8.0.46 and 8.4.13, every `SET` of `binlog_format` returned warning 1287, `'@@binlog_format' is deprecated and will be removed in a future release.`, and 5.7.44 returned none. The MySQL 8.4 manual explains the direction: "`binlog_format` is deprecated, and subject to removal in a future version of MySQL. This implies that support for logging formats other than row-based is also subject to removal in a future release. Thus, only row-based logging should be employed for any new MySQL Replication setups." ([Binary logging options](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-options-binary-log.html), checked Nov 2026). AWS dates the change: "With MySQL 8.0.34, MySQL deprecated the `binlog_format` parameter." ([Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
 
-### 3. Partial Event Logging
-   - **What's the Deal?** If a transaction is too large, MySQL might split it across multiple binlog files. This can be a bit tricky when you’re replaying logs or doing point-in-time recovery because you need to ensure all parts of the transaction are processed in the correct order.
-   - **Why It Matters:** Be mindful when working with large transactions; if they span multiple binlogs, make sure your recovery process handles them correctly.
+### ERROR 1665 with READ COMMITTED {/* #error-1665 */}
 
-### 4. Binlog Replication: Filtering and Blackholing
-   - **What's the Deal?** You can filter which databases or tables get logged using `binlog_do_db` and `binlog_ignore_db`. But here’s the catch: these settings apply at the session level, not globally. So, if your session switches databases, it might mess up which events get logged.
-   - **Why It Matters:** Be careful with binlog filtering—misconfigurations can lead to missing critical changes in your logs. Also, consider using "blackhole" replication to safely discard certain data changes when you want to filter out logs without affecting performance.
+STATEMENT cannot log InnoDB changes made under READ COMMITTED. On all three versions, an `INSERT` in a session with `binlog_format = 'STATEMENT'` and `READ COMMITTED` failed:
 
+```text
+ERROR 1665 (HY000): Cannot execute statement: impossible to write to binary log since BINLOG_FORMAT = STATEMENT and at least one table uses a storage engine limited to row-based logging. InnoDB is limited to row-logging when transaction isolation level is READ COMMITTED or READ UNCOMMITTED.
+```
 
-### 6. Binlog Compression: Save Space, But Watch Out
-   - **What's the Deal?** MySQL 8.0 introduced binlog compression to save disk space. While this is great, it can complicate things during recovery or when using tools that aren’t compatible with compressed logs.
-   - **Why It Matters:** Make sure your tools and processes are compatible with compressed binlogs before turning this feature on. Otherwise, you might save space at the cost of added complexity.
+The same `INSERT` worked with MIXED or ROW under READ COMMITTED, and with STATEMENT under REPEATABLE READ, the default. Setting `binlog_format = ROW` fixes it.
 
-### 7. Checksum Validation: Integrity Check
-   - **What's the Deal?** MySQL supports checksums for binlog events to detect corruption. However, not everyone uses it by default.
-   - **Why It Matters:** If your binlogs get corrupted, you could be in big trouble during recovery or replication. Enabling checksums can help you catch issues early, saving you from headaches down the road.
+### One session can still write statements {/* #session-statement */}
 
-### 8. Cross-Database Transactions: Tricky Territory
-   - **What's the Deal?** If you run a transaction that touches multiple databases, and you’re using binlog filters, things can get hairy. MySQL might log only part of the transaction, leading to incomplete replication or recovery.
-   - **Why It Matters:** Be cautious with cross-database transactions when using binlog filters. You might want to avoid them altogether to keep things clean and predictable.
+`binlog_format` is also a session variable, so one session can write statements into a log that a CDC tool expects to hold rows. In the lab, a session ran `SET SESSION binlog_format = 'STATEMENT'` and inserted row 21 while a Debezium connector was streaming. Debezium 3.7.1 and 1.9.7 both kept the task `RUNNING` and logged one warning, here from 3.7.1:
 
-### 9. Flushing Binlogs: Don’t Get Caught Off-Guard
-   - **What's the Deal?** Flushing binlogs (using `FLUSH LOGS`) creates a new binlog file. But this can disrupt replication if done at the wrong time, especially in high-availability setups.
-   - **Why It Matters:** Plan your binlog flushes carefully, especially during maintenance windows, to avoid unintended replication issues.
+```text
+WARN   MySQL||binlog  Received DML 'INSERT INTO inventory.customers VALUES (21, 'Statement Row', '5 Elm St', 41, NULL)' for processing, binlog probably contains events generated with statement or mixed based replication format   [io.debezium.connector.binlog.BinlogStreamingChangeEventSource]
+```
 
-### 10. Binlog Size Management: Finding the Sweet Spot
-   - **What's the Deal?** You can control the size of binlog files with `max_binlog_size`. Too small, and you’ll have too many files to manage; too large, and recovery times might increase.
-   - **Why It Matters:** Find a balance that suits your environment—enough to avoid too many small files, but not so large that it complicates recovery and replication.
+Row 21 never reached the Kafka topic, while row 22, inserted after it in ROW format, did. The Debezium source does this at both tags: it logs the warning and returns ([3.7.1.Final](https://github.com/debezium/debezium/blob/v3.7.1.Final/debezium-connector-binlog/src/main/java/io/debezium/connector/binlog/BinlogStreamingChangeEventSource.java#L843), [1.9.7.Final](https://github.com/debezium/debezium/blob/v1.9.7.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/MySqlStreamingChangeEventSource.java#L562)). An alert on failed tasks does not fire, so search the connector log for `Received DML`.
 
-### Final Thought:
-Understanding these nuances gives you more control over how MySQL behaves, especially in complex environments where replication and recovery are critical. Binlogs are powerful, but like any powerful tool, they need to be managed carefully to avoid pitfalls and get the most out of them.
+To prevent it, keep the privilege that changes the session format away from application users. The 8.4 manual says: "Setting the session value of this system variable is a restricted operation." In the lab, a user with only table privileges got:
+
+```text
+ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN privilege(s) for this operation
+```
+
+On 5.7.44 the message names only `SUPER`. To read a skipped row again, the Debezium documentation describes ad hoc snapshots: "You can re-run a snapshot for a table for which you previously captured a snapshot by initiating a so-called ad-hoc snapshot." ([Debezium MySQL connector](https://debezium.io/documentation/reference/3.7/connectors/mysql.html#debezium-mysql-ad-hoc-snapshots), checked Nov 2026). The lab did not run one.
+
+Flink CDC's FAQ lists the same message as a job error, `ConnectException: Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format`, and its answer is to check the format with `show variables like '%binlog_format%';` ([Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/), checked Nov 2026). Flink CDC was not run here.
+
+## Row images: FULL, MINIMAL and NOBLOB {/* #binlog-row-image */}
+
+`binlog_row_image` decides which columns a row event carries. The MySQL 8.4 manual defines the three values ([Binary logging options](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-options-binary-log.html), checked Nov 2026):
+
+- `full`: "Log all columns in both the before image and the after image."
+- `minimal`: "Log only those columns in the before image that are required to identify the row to be changed; log only those columns in the after image where a value was specified by the SQL statement, or generated by auto-increment."
+- `noblob`: "Log all columns (same as `full`), except for `BLOB` and `TEXT` columns that are not required to identify rows, or that have not changed."
+
+The lab ran `UPDATE inventory.customers SET age = age + 1 WHERE id = 2` and `DELETE FROM inventory.customers WHERE id = 3` under each value. With MINIMAL, `mysqlbinlog -v` printed only the key and the changed column:
+
+```text
+### UPDATE `inventory`.`customers`
+### WHERE
+###   @1=2
+### SET
+###   @4=42
+### DELETE FROM `inventory`.`customers`
+### WHERE
+###   @1=3
+```
+
+With NOBLOB, both events carried every column except `@5`, the `TEXT` column `notes`, which neither statement changed. On 8.4.13 the file that held the two statements was 926 bytes with FULL, 810 with MINIMAL and 885 with NOBLOB.
+
+The `DELETE` matters for recovery. With MINIMAL the log kept only `@1=3`, so the deleted name and address cannot be read back from it.
+
+### What Debezium does with each row image {/* #debezium-row-image */}
+
+| `binlog_row_image` | Debezium 1.9.7 on MySQL 8.0.46 | Debezium 3.7.1 on MySQL 8.4.13 |
+| --- | --- | --- |
+| FULL | `RUNNING` | `RUNNING` |
+| MINIMAL | `FAILED` | `FAILED` |
+| NOBLOB | `FAILED` | `RUNNING`, with a placeholder for unchanged `TEXT` columns |
+
+The failure message names the values each version accepts. Debezium 1.9.7 ended with `Change the MySQL configuration to use a binlog_row_image=FULL and restart the connector.`, and 3.7.1 with `Change the database configuration to use a binlog_row_image=FULL|NOBLOB and restart the connector.`
+
+With NOBLOB on 3.7.1, an `UPDATE` of `age` on row 1 reached Kafka with `"notes": "__debezium_unavailable_value"` in both `before` and `after`, while the table still held `first customer`. A consumer of those events has to keep the stored value when it sees that placeholder. Debezium accepts NOBLOB from 3.7.0.Final, where the check appears in `BinlogConnectorConnection` ([source at 3.7.0.Final](https://github.com/debezium/debezium/blob/v3.7.0.Final/debezium-connector-binlog/src/main/java/io/debezium/connector/binlog/jdbc/BinlogConnectorConnection.java#L320); not at 3.6.0.Final), while the 3.7 documentation still says "The `binlog_row_image` must be set to `FULL` or `full`." (checked Nov 2026).
+
+### binlog_row_metadata {/* #binlog-row-metadata */}
+
+MySQL 8.0 and 8.4 can also write column names into the log. With the default `binlog_row_metadata = MINIMAL`, `mysqlbinlog --print-table-metadata` printed the column types without names, and with FULL it printed:
+
+```text
+# Columns(`id` INT NOT NULL,
+#         `name` VARCHAR(64) NOT NULL CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+#         `address` VARCHAR(128) NOT NULL CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+#         `age` INT NOT NULL,
+#         `notes` TEXT CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci)
+# Primary Key(id)
+```
+
+5.7.44 has no such variable (`ERROR 1193`). Both Debezium versions ran with the default of MINIMAL.
+
+## Amazon RDS and Aurora MySQL {/* #rds-aurora */}
+
+On Amazon RDS and Aurora, the binary log settings live in parameter groups. The outputs here come from runs on 23 November 2026 with RDS for MySQL 8.4.13 and Aurora MySQL 3.14.0 ([service runs](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws)). Statements quoted from AWS were checked in November 2026.
+
+### Amazon RDS for MySQL {/* #rds */}
+
+An RDS for MySQL 8.4.13 instance, created with automated backups on (1 day) and a default parameter group, had `log_bin` 1, `binlog_format` ROW, `binlog_row_image` FULL and `binlog_row_metadata` MINIMAL. Its files were named `mysql-bin-changelog.000001` and up, and `max_binlog_size` was 134217728.
+
+The default format depends on the parameter group family. In the run, `binlog_format` defaulted to MIXED in the `mysql5.7` and `mysql8.0` families, and was unset in `mysql8.4`, where the server's own default of ROW applied. AWS's page says "We recommend mixed unless you need a specific binlog format" ([Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
+
+A CDC tool needs ROW, so on RDS for MySQL 5.7 or 8.0 set `binlog_format` to ROW in a custom parameter group.
+
+AWS adds: "Because the `binlog_format` parameter is dynamic in RDS for MySQL, you don't need to reboot the DB instance for the changes to apply." That change was not run. The master user cannot make it in SQL, where `SET GLOBAL binlog_format = 'ROW'` and `SET GLOBAL binlog_row_metadata = 'FULL'` both returned:
+
+```text
+ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation
+```
+
+Binary logging follows the automated backups. A read replica created without a backup retention had `log_bin` 0 and answered `ERROR 1381 (HY000): You are not using binary logging`; after automated backups were turned on, which restarted it, `log_bin` was 1. AWS says to "Set the backup retention period to a positive nonzero value" to turn binary logging on, and the Debezium documentation says "If you run MySQL on Amazon RDS, you must enable automated backups for your database instance for binary logging to occur." (both checked Nov 2026).
+
+Retention on RDS is a separate setting, `binlog retention hours`, which was NULL by default. A stopped reader's file was gone about 9 minutes later, and the setting accepted 1 to 168 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
+
+### Aurora MySQL: binlog_format OFF {/* #aurora */}
+
+A new Aurora MySQL 3.14.0 cluster wrote no binary log. Its cluster parameter group had `binlog_format = OFF`, `log_bin` was OFF and `SHOW BINARY LOGS` answered `ERROR 1381 (HY000): You are not using binary logging`, while `SELECT @@binlog_format` still returned ROW. On Aurora, check `log_bin`, not `binlog_format`.
+
+AWS explains the ROW: "Setting `binlog_format` to `OFF` in the DB cluster parameter group disables the `log_bin` session variable. This disables binary logging on the Aurora MySQL DB cluster, which in turn resets the `binlog_format` session variable to the default value of `ROW` in the database." ([Configuring Aurora MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
+
+To turn it on, set `binlog_format = ROW` in the cluster parameter group. It is a static parameter: the writer showed `applying`, then `pending-reboot` after 79 seconds, and the reboot took under a minute. Afterwards `log_bin` was ON and the files were named `mysql-bin-changelog.000001` and up.
+
+AWS adds that "In Aurora MySQL version 2.10 and higher, you must reboot all of the reader instances manually." The run had no reader instance. With `binlog retention hours` NULL, no file was removed in 68 minutes, and the setting accepted up to 2160 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
+
+## MySQL 8.4 changes for binlog readers {/* #mysql-84 */}
+
+MySQL 8.4 dropped replication statements that use the old terms, such as `SHOW MASTER STATUS`. The 8.4 manual says: "A number of SQL statements used in MySQL Replication which were deprecated in earlier versions of MySQL are no longer supported in MySQL 8.4. Attempting to use any of these statements now produces a syntax error." ([What Is New in MySQL 8.4](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/mysql-nutshell.html), checked Nov 2026). This is what the lab printed:
+
+| Statement or option | 8.4.13 | 8.0.46 | 5.7.44 |
+| --- | --- | --- | --- |
+| `SHOW MASTER STATUS` | `ERROR 1064` | works | works |
+| `SHOW BINARY LOG STATUS` | works | `ERROR 1064` | `ERROR 1064` |
+| `SHOW MASTER LOGS` | `ERROR 1064` | works | works |
+| `expire_logs_days` | `ERROR 1193` | 0 | 0 |
+| `mysqldump --master-data=2` | works, with a deprecation warning | works, with a deprecation warning | works |
+| `mysqldump --source-data=2` | works | works, and writes `CHANGE MASTER TO` | `unknown variable 'source-data=2'` |
+| `mysql_native_password` | DISABLED | ACTIVE | ACTIVE, and the default for new users |
+
+`ERROR 1064` is the syntax error, here `You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1`. On 8.4.13, `CREATE USER ... IDENTIFIED WITH mysql_native_password` failed with `ERROR 1524 (HY000): Plugin 'mysql_native_password' is not loaded`. The manual says the plugin "is no longer enabled by default" from 8.4.0 and names `--mysql-native-password=ON` to turn it back on.
+
+A reader that still sends `SHOW MASTER STATUS` fails on 8.4. Debezium 1.9.7 failed during its snapshot of 8.4.13:
+
+```text
+Caused by: java.sql.SQLSyntaxErrorException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1
+```
+
+Debezium 3.7.1 ran on 8.4.13. In the Debezium source, 2.7.3.Final still sends `SHOW MASTER STATUS` ([source](https://github.com/debezium/debezium/blob/v2.7.3.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L51)) and 3.0.0.Final has `SHOW BINARY LOG STATUS` ([source](https://github.com/debezium/debezium/blob/v3.0.0.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L27)), checked Nov 2026. Debezium 2.x and 3.0 were not run.
+
+## What CDC tools print, and why {/* #cdc-messages */}
+
+| Message | Printed by, in the lab | Cause | Fix |
+| --- | --- | --- | --- |
+| `The database server is not configured to use a ROW binlog_format, which is required for this connector to work properly. Change the database configuration to use a binlog_format=ROW and restart the connector.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` and `the MySQL configuration` | `binlog_format` was STATEMENT when the connector started | [ROW](#set-row-format) |
+| `The database server is not configured to use a FULL binlog_row_image, which is required for this connector to work properly.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` | `binlog_row_image` was MINIMAL, or NOBLOB on 1.9.7 | [FULL](#binlog-row-image) |
+| `Cannot read the binlog filename and position via 'SHOW BINARY LOG STATUS'. Make sure your server is correctly configured` | Debezium 3.7.1, under `An exception occurred in the change event producer. This connector will be stopped.` | Binary logging was off | [Turn it on](#log-bin) |
+| `Cannot read the binlog filename and position via 'SHOW MASTER STATUS'. Make sure your server is correctly configured` | Debezium 1.9.7 on MySQL 8.0.46 | Binary logging was off | [Turn it on](#log-bin) |
+| `java.sql.SQLSyntaxErrorException: ... near 'MASTER STATUS' at line 1` | Debezium 1.9.7 on MySQL 8.4.13 | MySQL 8.4 removed the statement | [A reader that knows 8.4](#mysql-84) |
+| `Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format` | Both versions, as a warning; the row was skipped | One session wrote in STATEMENT format | [Restrict the privilege](#session-statement) |
+| No message: changes after the snapshot never arrive | Debezium 1.9.7 with compression on | Compressed transactions | [Compression](#compression) |
+
+AWS DMS lists its own requirements for a self-managed MySQL source: `binlog_format` set to ROW, `binlog_row_image` set to FULL, and "Set this parameter to `NONE` for DMS version 3.4.7 or prior." for `binlog_checksum` ([AWS DMS MySQL source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Nov 2026). DMS was not run for this page.
+
+## How MySQL writes the binary log {/* #how-binlogs-work */}
+
+### At commit, not before the change {/* #at-commit */}
+
+MySQL does not write a change to the binary log before it applies it. The manual says: "Binary logging is done immediately after a statement or transaction completes but before any locks are released or any commit is done. This ensures that the log is logged in commit order." ([The Binary Log](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log.html), checked Nov 2026).
+
+The lab showed it. While a transaction that had inserted a row was still open, its file held only the `Format_desc` and `Previous_gtids` events; after `COMMIT` it held `Anonymous_Gtid`, `Query` (BEGIN), `Table_map`, `Write_rows` and `Xid`. A `SELECT`, and a transaction that ended with `ROLLBACK`, left the log position where it was.
+
+A schema change is written as a statement whatever the format. With ROW, `ALTER TABLE inventory.customers ADD COLUMN tier INT NULL` appeared as a `Query` event with that text.
+
+### The binlog cache and large transactions {/* #binlog-cache */}
+
+Until the commit, a transaction's events wait in a per-session cache. The manual: "When a thread that handles the transaction starts, it allocates a buffer of binlog_cache_size to buffer statements. If a statement is bigger than this, the thread opens a temporary file to store the transaction." `binlog_cache_size` was 32768 on all three versions, and a transaction of three 1 MB rows raised `Binlog_cache_disk_use` from 1 to 2.
+
+A transaction is never split between files. With `max_binlog_size` lowered to 4096 bytes, those three rows still landed in one file of 3,000,702 bytes on 8.4.13. The manual: "A transaction is written in one chunk to the binary log, so it is never split between several binary logs. Therefore, if you have big transactions, you might see binary log files larger than `max_binlog_size`."
+
+### sync_binlog and the cost of logging {/* #sync-binlog */}
+
+`sync_binlog` was 1 on all three versions. The manual describes 1 as "the safest setting but can have a negative impact on performance due to the increased number of disk writes", where "transactions that are missing from the binary log are only in a prepared state" after a crash and are rolled back. With 0 the operating system decides when to flush, and "it is possible that the server has committed transactions that have not been synchronized to the binary log."
+
+On the cost of logging at all, the manual says: "Running a server with binary logging enabled makes performance slightly slower. However, the benefits of the binary log in enabling you to set up replication and for restore operations generally outweigh this minor performance decrement." The lab did not measure it.
+
+### Files, rotation and readers {/* #rotation */}
+
+The server starts a new file at `FLUSH BINARY LOGS` and when the current file passes `max_binlog_size`. That size was 1073741824 bytes by default on all three versions, and the manual says "The minimum value is 4096 bytes." With 4096, twenty small inserts made the 8.4.13 server rotate each time a file reached 4,321 bytes.
+
+A replica reads the log over a connection to the source, and the source showed that connection as a `Binlog Dump` thread of the replication user. Two `FLUSH BINARY LOGS` while the replica was reading left both of its threads at `Yes`, 0 seconds behind and with no error, and the next row arrived. What a rotation can do is remove old files, because the expiry check runs then; the [retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#how-long-to-keep-binary-logs) shows it.
+
+## Point-in-time recovery with mysqlbinlog {/* #point-in-time-recovery */}
+
+The binary log holds what changed after a backup, so a backup plus the log can rebuild the data up to any point. The lab took a backup of a `shop` database with five orders, added three orders, deleted all eight by mistake, then added two more.
+
+1. **Take a backup that records its position.** `mysqldump --single-transaction --flush-logs --source-data=2 --databases shop > shop.sql` wrote this line into the dump on 8.4.13 (5.7 uses `--master-data=2`):
+
+   ```text
+   -- CHANGE REPLICATION SOURCE TO SOURCE_LOG_FILE='mysql-bin.000036', SOURCE_LOG_POS=158;
+   ```
+
+2. **Find the mistake.** `SHOW BINLOG EVENTS IN 'mysql-bin.000036'` listed the `DELETE` as a transaction from position 477 to 863, here in the four columns the lab's script prints:
+
+   ```text
+   Pos      Event_type           End_pos  Info
+   477      Anonymous_Gtid       556      SET @@SESSION.GTID_NEXT= 'ANONYMOUS'
+   556      Query                627      BEGIN
+   627      Table_map            688      table_id: 122 (shop.orders)
+   688      Delete_rows          832      table_id: 122 flags: STMT_END_F
+   832      Xid                  863      COMMIT /* xid=791 */
+   ```
+
+3. **Start a new file and restore the backup.** The lab ran `FLUSH BINARY LOGS` first, so that the restore's own statements went to a new file. `DROP DATABASE shop` and `mysql < shop.sql` brought back the five orders of the backup.
+4. **Replay up to the mistake, skip it, replay the rest:**
+
+   ```bash
+   mysqlbinlog --start-position=158 --stop-position=477 mysql-bin.000036 | mysql -u root -p
+   mysqlbinlog --start-position=863 mysql-bin.000036 | mysql -u root -p
+   ```
+
+5. **Check.** `SELECT * FROM shop.orders` returned all ten orders, ids 1 to 10.
+
+The manual recommends positions for the range: "Use --start-position and --stop-position instead" of the datetime options, which it advises only "to help you find the actual event positions of interest" ([Point-in-Time Recovery Using Event Positions](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/point-in-time-recovery-positions.html), checked Nov 2026).
+
+### Without a backup {/* #without-backup */}
+
+With ROW and FULL, the log itself holds the deleted values. `mysqlbinlog --base64-output=DECODE-ROWS -v --start-position=477 --stop-position=863 mysql-bin.000036` printed all eight deleted orders, the first of them as:
+
+```text
+### DELETE FROM `shop`.`orders`
+### WHERE
+###   @1=1
+###   @2='pen'
+###   @3=1
+```
+
+Each event header also carries its time and server ID, which shows when a change was made:
+
+```text
+#261129 11:50:07 server id 1  end_log_pos 832 CRC32 0xd2430f9d 	Delete_rows: table id 122 flags: STMT_END_F
+```
+
+The printed values are what to write back by hand; the lab did not script that step. With [MINIMAL](#binlog-row-image) the log would hold only each order's id.
+
+MySQL's `mysqlbinlog` has no undo. On all three versions `mysqlbinlog --flashback` answered `mysqlbinlog: [ERROR] unknown option '--flashback'`, and replay only moves forward from a backup.
+
+## Filters, BLACKHOLE tables and cross-database transactions {/* #filters */}
+
+`binlog-do-db` and `binlog-ignore-db` are server options for the option file, and they filter differently under each format. The manual: with statement-based logging, the server does not log "any statement where the default database (that is, the one selected by `USE`) is `db_name`"; with row-based logging, it does not log "updates to any tables in the database `db_name`. The current database has no effect." ([Binary logging options](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-options-binary-log.html), checked Nov 2026).
+
+The lab started a server with `binlog-ignore-db = noise`, and all three versions logged the same:
+
+| Statements | STATEMENT | ROW |
+| --- | --- | --- |
+| `USE inventory`, then `INSERT INTO noise.ticks ...` | Logged | Not logged |
+| `USE noise`, then `INSERT INTO inventory.customers ...` | Not logged | Logged |
+| One transaction under `USE inventory` that inserts into both databases | Both inserts logged | Only the `inventory` row logged |
+
+With STATEMENT, the second row is missing from the log although it went into a database the filter was meant to keep. With ROW, a transaction that spans databases is logged only in part, which is what the filter asks for.
+
+A `BLACKHOLE` table keeps no rows and still writes them to the log. After two inserts, `SELECT COUNT(*)` returned 0 and the binary log held a `Write_rows` event with both rows. The manual describes using such tables on a filtering "dummy" replica and says "there is little processing overhead incurred by running the additional mysqld process" ([The BLACKHOLE Storage Engine](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/blackhole-storage-engine.html), checked Nov 2026).
+
+## Checksums {/* #checksums */}
+
+Each event carries a checksum by default: `binlog_checksum` was CRC32 on all three versions. What is off by default is checking it on read, because `source_verify_checksum` (`master_verify_checksum` on 5.7) was OFF and `mysqlbinlog` checks only when asked.
+
+The lab changed one byte inside a `Write_rows` event of a closed file. `mysqlbinlog -v` printed the damaged value, `'checksum teZt'` instead of `'checksum test'`, with no error, and `mysqlbinlog --verify-binlog-checksum` caught it:
+
+```text
+ERROR: Event crc check failed! Most likely there is event corruption.
+```
+
+`SHOW BINLOG EVENTS` listed the file while `source_verify_checksum` was OFF. With it ON, 8.4.13 answered `ERROR 1220 (HY000): Error when executing command SHOW BINLOG EVENTS: Error reading Log_event at position 368: Failed decoding event: Event crc check failed! Most likely there is event corruption.`, and 5.7.44 `ERROR 1220 (HY000): Error when executing command SHOW BINLOG EVENTS: Wrong offset or I/O error`.
+
+## Compression {/* #compression */}
+
+`binlog_transaction_compression` exists on 8.0.46 and 8.4.13, off by default, and not on 5.7.44. Turned on for one session, it wrote the 1,000-row `UPDATE` as a single `Transaction_payload` event: the file shrank from 223,468 to 3,974 bytes on 8.4.13. `performance_schema.binary_log_transaction_compression_stats` reported ZSTD (Zstandard), with 3,652 compressed bytes for 223,059 uncompressed, and `mysqlbinlog -v` decoded the rows inside it.
+
+Every reader has to understand the compressed event. With compression on, Debezium 3.7.1 delivered both inserts that followed its snapshot. Debezium 1.9.7 stayed `RUNNING` but delivered neither, and its worker logged no warning or error about the binary log.
+
+The Debezium source shows why: 1.9.7.Final has no handler for `TRANSACTION_PAYLOAD` events, and 2.0.0.Final has one ([source at 2.0.0.Final](https://github.com/debezium/debezium/blob/v2.0.0.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/MySqlStreamingChangeEventSource.java#L888), checked Nov 2026). Check each tool that reads the log before turning compression on.
+
+## Retention {/* #retention */}
+
+MySQL 8.0 and 8.4 remove old binary log files after `binlog_expire_logs_seconds`, which was 2592000 seconds (30 days) by default on 8.0.46 and 8.4.13. On 5.7.44 the setting is `expire_logs_days`, which was 0, and 8.4.13 has no `expire_logs_days` at all.
+
+When a reader's file is removed before it has read it, a replica stops with error 1236 and CDC tools report the same loss in their own words. How expiry works, how long to keep files, how to purge safely and what each reader prints are in the runbook [MySQL binlog retention, safe purging and error 1236](/docs/runbooks/mysql/binlog-retention-error-1236/), and the Debezium side is summarised in the [Debezium issues](/blog/issues-debezium-kafka/#binlog-1236) post.
+
+## Binary logs and Django migration files {/* #django */}
+
+Both are ordered records of changes that can be replayed. They differ in three ways:
+
+- **What they record.** The binary log records data changes and schema changes, as the `ALTER TABLE` in the lab showed. Django's documentation calls migrations its "way of propagating changes you make to your models (adding a field, deleting a model, etc.) into your database schema" ([Django migrations](https://docs.djangoproject.com/en/5.2/topics/migrations/), checked Nov 2026).
+- **How they are made.** MySQL writes the binary log itself as changes are committed. Django says: "Migration files in Django are made up of Operations, and the main operation you use for data migrations is RunPython."
+- **How they are read.** Binary log files are binary and are read with `mysqlbinlog`. Django migration files are Python code.
+
+:::note[How OLake Go handles this]
+
+OLake Go reads the same binary log, so the same settings apply. Its source check treats read access to the binary log, `log_bin` ON, `binlog_format` ROW and `binlog_row_image` FULL as required, and `binlog_row_metadata` FULL and a retention of at least 7 days as recommended. For the row image it explains: "With MINIMAL or NOBLOB, updates log only some columns, so synced rows would be incomplete." ([MySQL connector](/docs/connectors/mysql/#3-check-source-connection)).
+
+:::
+
+## How this page was tested {/* #how-tested */}
+
+- Run on 29 November 2026 with MySQL 8.4.13, 8.0.46 and 5.7.44 from the official Docker images, each with the `mysqlbinlog` of the same version. MySQL 5.7 ran emulated on Apple silicon.
+- The Debezium cases ran Debezium 3.7.1.Final on Kafka Connect 4.3.1 with MySQL 8.4.13, and Debezium 1.9.7.Final on Kafka Connect 3.2.0 with MySQL 8.0.46 and 8.4.13.
+- The lab is in the docs repository at [labs/runbooks/mysql/binlog-cdc-setup](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/mysql/binlog-cdc-setup): one Docker Compose file, one script, and the logs this page quotes.
+- The Amazon RDS and Aurora results come from runs on 23 November 2026 with RDS for MySQL 8.4.13 and Aurora MySQL 3.14.0, in [mysql-rds](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws/mysql-rds), [mysql-aurora](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws/mysql-aurora) and [mysql-setup-guides](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws/mysql-setup-guides).
+- Not run: Debezium 2.x and 3.0 to 3.6 (their behaviour on this page comes from the Debezium source at the release tags), Flink CDC, AWS DMS, a change of `binlog_format` on a live RDS instance, and Aurora reader instances. Each case ran once.
+
+## References {/* #references */}
+
+- MySQL 8.4 Reference Manual: [The Binary Log](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log.html), [Binary logging options and variables](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-options-binary-log.html), [Mixed Binary Logging Format](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log-mixed.html), [Point-in-Time Recovery Using Event Positions](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/point-in-time-recovery-positions.html), [The BLACKHOLE Storage Engine](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/blackhole-storage-engine.html), [What Is New in MySQL 8.4](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/mysql-nutshell.html).
+- [Debezium connector for MySQL, 3.7](https://debezium.io/documentation/reference/3.7/connectors/mysql.html), and the Debezium source at the tags linked above.
+- AWS: [Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), [Configuring Aurora MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_LogAccess.MySQL.BinaryFormat.html), [Using a MySQL-compatible database as a source for AWS DMS](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html).
+- [Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/) and [Django migrations](https://docs.djangoproject.com/en/5.2/topics/migrations/).
+- On this site: [MySQL binlog retention, safe purging and error 1236](/docs/runbooks/mysql/binlog-retention-error-1236/) and [Debezium issues and fixes](/blog/issues-debezium-kafka/).
 
 ## FAQs
 
 <Faq showHeading={false} data={[
   {
-   question: "Q1. What are MySQL binary logs (binlogs) and what do they record?",
-   answer: <div>
-      <p>MySQL binary logs (binlogs) are files that record every data-modification operation (INSERT, UPDATE, and DELETE statements) in chronological order. They do not log read-only SELECT queries.</p>
-      <p>Binlogs can store information in three formats:</p>
-      <ul>
-         <li><strong>Statement-based.</strong> Records the actual SQL statement.</li>
-         <li><strong>Row-based.</strong> Records row-level changes rather than the statement. What gets captured depends on the operation: an INSERT logs the new row (after image), a DELETE logs the removed row (before image), and an UPDATE logs both. How many columns are written is controlled by <code>binlog_row_image</code>: the default <code>FULL</code> writes all columns, while <code>MINIMAL</code> writes only the primary key plus changed columns.</li>
-         <li><strong>Mixed.</strong> Uses statement-based by default, switching to row-based for queries that could produce inconsistent results.</li>
-      </ul>
-      <p><strong>Note:</strong> <code>binlog_format</code> is deprecated as of MySQL 8.0.34 and is subject to removal in a future version. Row-based logging is now the default and the only recommended format for new MySQL replication and CDC setups.</p>
-      <p>Binlogs are used for replication, point-in-time recovery, auditing, and Change Data Capture pipelines.</p>
-   </div>
-   },
-  {
-    question: "Q2. How do MySQL binlogs enable Change Data Capture (CDC) for data pipelines?",
+    question: "Q1. What are MySQL binary logs (binlogs) and what do they record?",
     answer: <div>
-      <p>CDC tools like OLake Go read MySQL binlogs to capture every data change without querying the source tables directly. The binlog records every insert, update, and delete as a stream of events. A CDC tool connects to MySQL as a replica, reads this stream, and forwards the changes to downstream systems like Apache Iceberg or data warehouses.</p>
-      <p>This approach adds zero query load to the source database and delivers near-real-time data replication.</p>
-      <p><strong>Requirement:</strong> For CDC to work correctly, <code>binlog_format</code> must be set to <code>ROW</code>. Statement-based or mixed format binlogs do not provide the exact before/after row values that CDC tools require to reconstruct changes reliably.</p>
+      <p>The binary log is a numbered series of files in which MySQL records the changes made to its tables and its schema, in the order they were committed. It records no <code>SELECT</code>, and a transaction that ends with <code>ROLLBACK</code> leaves nothing in it.</p>
+      <p>With <code>binlog_format = ROW</code>, the default on 5.7.44, 8.0.46 and 8.4.13, each change is logged as rows. With <code>binlog_row_image = FULL</code>, also the default, an <code>UPDATE</code> carries the whole row before and after it, an <code>INSERT</code> the row after and a <code>DELETE</code> the row before.</p>
     </div>
   },
   {
-   question: "Q3. What is the difference between statement-based, row-based, and mixed binlog format?",
-   answer: <div>
-      <ul>
-         <li><strong>Statement-based logging:</strong> Records the actual SQL statement (e.g. <code>UPDATE users SET age=30 WHERE id=5</code>). Uses less storage but risks inconsistency if the same query produces different results on a replica (e.g. queries using <code>UUID()</code>, <code>USER()</code>, or <code>AUTO_INCREMENT</code> with triggers). Only recommended when the binary log must be kept as small as possible and all functions are guaranteed deterministic.</li>
-         <li><strong>Row-based logging:</strong> Records row-level changes rather than the statement. The column scope depends on <code>binlog_row_image</code>: the default <code>FULL</code> writes all columns for before and after images, while <code>MINIMAL</code> writes only the primary key plus changed columns. What is captured also varies by operation, since an INSERT has only an after image, a DELETE only a before image, and an UPDATE both. Safer and more storage-intensive than statement-based, and the only format recommended for new replication setups.</li>
-         <li><strong>Mixed logging:</strong> Uses statement-based by default and automatically switches to row-based for specific unsafe operations, including queries using <code>UUID()</code>, <code>AUTO_INCREMENT</code> columns updated with triggers, <code>USER()</code>, and <code>CURRENT_USER()</code>.</li>
-      </ul>
-      <p><strong>Deprecation note:</strong> <code>binlog_format</code> is deprecated as of MySQL 8.0.34. Statement-based and mixed formats are being phased out. Row-based logging is the only format recommended for all new MySQL setups.</p>
-   </div>
-   },
-  {
-    question: "Q4. How can MySQL binlogs be used for point-in-time database recovery?",
+    question: "Q2. Which MySQL settings does change data capture need?",
     answer: <div>
-      <p>If your database is corrupted or data is accidentally deleted, you can restore a backup from before the incident and then replay binlogs up to the exact moment just before the problem occurred.</p>
-      <p>MySQL's <code>mysqlbinlog</code> utility extracts SQL or row events from binlog files by time range or log position. This gives you surgical recovery to any specific point in time rather than being forced to restore the entire backup from hours or days earlier.</p>
+      <p>Binary logging on (<code>log-bin</code>, plus <code>server-id</code> on 5.7), <code>binlog_format = ROW</code> and <code>binlog_row_image = FULL</code>. MySQL 8.0.46 and 8.4.13 start with all of them; check with <code>SHOW GLOBAL VARIABLES</code> for <code>log_bin</code>, <code>server_id</code>, <code>binlog_format</code> and <code>binlog_row_image</code>.</p>
+      <p>A CDC tool reads the log the way a replica does; the lab's replica showed on the source as a <code>Binlog Dump</code> thread. Debezium also reads the captured tables once in a snapshot before it streams. On Amazon RDS and Aurora the settings live in parameter groups, and a new Aurora cluster has binary logging off.</p>
     </div>
   },
   {
-    question: "Q5. What binlog retention settings should I configure for CDC pipelines?",
+    question: "Q3. What is the difference between statement-based, row-based and mixed binlog formats?",
     answer: <div>
-      <p>For CDC pipelines to work reliably, binlog retention must be longer than the maximum expected gap between syncs.</p>
-      <p><strong>Recommended minimum: 7 days (604800 seconds)</strong></p>
       <ul>
-        <li>Use <code>binlog_expire_logs_seconds</code> on MySQL 8.0+ (takes precedence over <code>expire_logs_days</code> if both are set). The default is 2592000 seconds (30 days). Verify this has not been reduced in your environment.</li>
-        <li>Set to at least <strong>604800 seconds (7 days)</strong>, which is the consistent recommendation across CDC tool documentation and Percona's operational guidelines.</li>
+        <li><strong>STATEMENT</strong> logs the SQL text. One <code>UPDATE</code> of 1,000 rows took 529 bytes on 8.4.13, and statements with functions such as <code>UUID()</code> or <code>USER()</code> raised note 1592, because a replica may compute a different value.</li>
+        <li><strong>ROW</strong> logs the changed rows. The same <code>UPDATE</code> took 223,468 bytes in 28 row events.</li>
+        <li><strong>MIXED</strong> logs statements and switches to rows for unsafe ones; in the lab it switched for <code>UUID()</code> and <code>USER()</code>.</li>
       </ul>
-      <p>If binlogs are deleted before a CDC tool catches up, such as after lag during maintenance or an outage, the tool cannot bridge the gap and must perform a full re-snapshot of the source tables, which can take hours for large datasets.</p>
-      <p><strong>Amazon RDS users:</strong> The default <code>binlog retention hours</code> on RDS for MySQL is <code>NULL</code>, meaning binary logs are not retained at all unless explicitly configured. Set retention using:</p>
-      <pre><code>{`CALL mysql.rds_set_configuration('binlog retention hours', 168);`}</code></pre>
-      <p>This sets the maximum of 168 hours (7 days) on RDS.</p>
+      <p>On 8.0.46 and 8.4.13, setting <code>binlog_format</code> returned a deprecation warning, and the MySQL 8.4 manual says only row-based logging should be employed for any new replication setup.</p>
+    </div>
+  },
+  {
+    question: "Q4. How do I use binlogs for point-in-time recovery?",
+    answer: <div>
+      <p>Restore a backup that records its binary log position, such as <code>mysqldump --source-data=2</code> (<code>--master-data=2</code> on 5.7), then replay the log from that position with <code>mysqlbinlog --start-position</code> and <code>--stop-position</code>, skipping the transaction you want to undo. In the lab, the backup plus a replay of 158 to 477 and of 863 to the end gave back all ten orders.</p>
+      <p>The MySQL manual recommends event positions for the range and the datetime options only to find those positions. <code>mysqlbinlog</code> has no undo option: <code>--flashback</code> is unknown to it.</p>
+    </div>
+  },
+  {
+    question: "Q5. How long should binary logs be kept for CDC?",
+    answer: <div>
+      <p>Longer than the longest time a reader can be stopped, or a reader that comes back finds its position gone (error 1236 on a replica). The default was 30 days (<code>binlog_expire_logs_seconds = 2592000</code>) on 8.0.46 and 8.4.13, and <code>expire_logs_days = 0</code> on 5.7.44.</p>
+      <p>On Amazon RDS the <code>binlog retention hours</code> setting starts as NULL, and a stopped reader's file was gone about 9 minutes later; it accepts up to 168 hours, and Aurora up to 2160. The <a href="/docs/runbooks/mysql/binlog-retention-error-1236/">retention runbook</a> covers expiry, safe purging and the error each reader prints.</p>
     </div>
   },
 ]} />
+
 <BlogCTA/>

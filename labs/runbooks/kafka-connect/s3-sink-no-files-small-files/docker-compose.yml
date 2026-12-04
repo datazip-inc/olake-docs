@@ -1,0 +1,70 @@
+# Lab: a Kafka Connect S3 sink that writes no files, or too many small ones.
+# The sink is the Confluent S3 sink connector, unpacked from its Confluent Hub archive into ./work by
+# `./run.sh fetch`. MinIO stands in for Amazon S3. The worker has no AWS credentials in its
+# environment: each connector passes them in its own configuration, except in the step that leaves
+# them out. Nothing is published on the host except the Kafka Connect REST port.
+#
+#   ./run.sh up                                                    Kafka Connect 4.3.1
+#   CONNECT_IMAGE=quay.io/debezium/connect:1.9.7.Final ./run.sh up  Kafka Connect 3.2.0
+name: kc-s3-sink-files
+
+services:
+  kafka:
+    image: apache/kafka:4.3.1
+    mem_limit: 704m
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx320m
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx96m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  minio:
+    image: olakego/minio:RELEASE.2025-04-03T14-56-28Z
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password
+      GOMEMLIMIT: 320MiB
+    mem_limit: 448m
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  connect:
+    image: ${CONNECT_IMAGE:-quay.io/debezium/connect:3.7.1.Final}
+    mem_limit: 1536m
+    depends_on:
+      kafka:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "${CONNECT_PORT:-18320}:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: lab-s3
+      CONFIG_STORAGE_TOPIC: lab_s3_configs
+      OFFSET_STORAGE_TOPIC: lab_s3_offsets
+      STATUS_STORAGE_TOPIC: lab_s3_statuses
+      # Kafka Connect's default is 60000. A shorter interval makes the sink's committed offsets
+      # show up sooner in the consumer group.
+      OFFSET_FLUSH_INTERVAL_MS: 10000
+      HEAP_OPTS: -Xms256M -Xmx768M
+    volumes:
+      # The image loads every plug-in folder under /kafka/connect.
+      - ./work/plugins/confluentinc-kafka-connect-s3:/kafka/connect/confluentinc-kafka-connect-s3:ro
