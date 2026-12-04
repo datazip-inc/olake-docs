@@ -32,6 +32,7 @@ const docSidebar = {
       items: [
         { type: 'doc', id: 'benchmarks/ingestion', label: 'Ingestion Benchmarks' },
         { type: 'doc', id: 'dmsvsolake', label: 'AWS DMS vs OLake Go' },
+        { type: 'doc', id: 'benchmarks/postgres-iceberg-pipeline-comparison', label: 'OLake Go vs Debezium, Flink, Spark' },
       ],
     },
     { type: 'doc', id: 'getting-started/quickstart', label: 'Quickstart' },
