@@ -1,6 +1,6 @@
 ---
-title: "OLake S3 Source Connector | Multi-Format Data Sync"
-description: Configure OLake S3 Connector for CSV, JSON, and Parquet files. Supports AWS S3, MinIO, LocalStack with incremental sync and folder-based streams.
+title: "OLake Go S3 Source Connector | Multi-Format Data Sync"
+description: Configure the OLake Go S3 connector for CSV, JSON, XML and Parquet files. Supports AWS S3, MinIO, LocalStack with incremental sync and folder-based streams.
 sidebar_label: S3
 ---
 
@@ -22,9 +22,9 @@ Tested, step-by-step guides take S3 to [Snowflake](/docs/integrations/s3-to-snow
 
 ## Key Features
 
-- **Multi-Format Support**: CSV files (`.csv`, `.csv.gz`), JSON files in JSONL and Array formats (`.json`, `.jsonl`, `.json.gz`), XML files (`.xml`, `.xml.gz`) and Parquet files
-- **Automatic Compression Handling**: Transparent gzip decompression (`.gz` files)
-- **Folder-Based Streams**: Groups files by top-level folder into logical streams. Files are automatically grouped into streams based on folder structure. An example of bucket structure is provided below:
+- **Multi-Format Support**: CSV files (`.csv`, `.csv.gz`), JSON files in JSONL and Array formats (`.json`, `.jsonl`, `.json.gz`, `.jsonl.gz`), XML files (`.xml`, `.xml.gz`) and Parquet files (`.parquet`)
+- **Gzip Support**: Gzip (`.gz`) files are read when Compression is `gzip`. With the default `none`, `.gz` files are skipped. Parquet files are never matched as `.gz`.
+- **Folder-Based Streams**: A stream is the first folder under `path_prefix`, so files are grouped into streams by top-level folder. A file directly under the prefix becomes its own stream, named after the file. An example of bucket structure is provided below:
 
   ```text
   s3://my-bucket/data/
@@ -35,10 +35,10 @@ Tested, step-by-step guides take S3 to [Snowflake](/docs/integrations/s3-to-snow
   │   ├── 2024-01-01/orders.parquet
   │   └── 2024-01-02/orders.parquet
   └── products/
-      └── products.csv.gz
+      └── 2024-01-01/products.parquet
   ```
 
-  In the above example, as a result we get 3 streams created - `users`, `orders`, `products`.
+  With File Format `parquet`, this creates three streams: `users`, `orders` and `products`. One source reads one file format; files of other formats under the prefix are ignored, so put CSV, JSON or XML files under a separate source.
 
 - **S3-Compatible Services**: AWS S3, MinIO, LocalStack, and other S3 APIs
 
@@ -61,20 +61,32 @@ Tested, step-by-step guides take S3 to [Snowflake](/docs/integrations/s3-to-snow
     **State Example**:
     ```json
     {
-      "users": {
-        "_last_modified_time": "2024-01-15T10:30:00Z"
-      },
-      "orders": {
-        "_last_modified_time": "2024-01-15T11:45:00Z"
-      }
+      "type": "STREAM",
+      "version": 9,
+      "streams": [
+        {
+          "stream": "users",
+          "namespace": "s3",
+          "sync_mode": "incremental",
+          "state": { "_last_modified_time": "2024-01-15T10:30:00Z" }
+        },
+        {
+          "stream": "orders",
+          "namespace": "s3",
+          "sync_mode": "incremental",
+          "state": { "_last_modified_time": "2024-01-15T11:45:00Z" }
+        }
+      ]
     }
     ```
 
     :::warning[File Modifications]
-    If a file's content changes and is re-uploaded to S3, it will be re-synced in incremental mode because S3 updates the LastModified timestamp.
+    If a file's content changes and is re-uploaded to S3, it will be re-synced in incremental mode because S3 updates the LastModified timestamp. S3 streams are append-only, so the re-uploaded file's rows are written again as duplicates.
     :::
 
 </details>
+
+S3 streams are append-only, so they write no delete files and need none of the [index storage](/docs/install/docker-cli/#index-storage) that positional deletes and deletion vectors use.
 
 ## Prerequisites
 
@@ -258,34 +270,38 @@ The namespace prefix is included in the column name to avoid collisions between 
 
   <Figure src='/img/docs/sources/s3/source_config.webp' alt='S3 source form with Change data capture (CDC), Connection details, and Additional configuration sections' />
 
+#### Change data capture (CDC)
+
+CDC is not supported for S3. The form shows this section as not supported. Use Full Refresh or Full Refresh + Incremental.
+
 #### Connection details
 
 | Field                      | Description                                                                                                                                 | Example Value |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
 | S3 Bucket Name `required`  | Name of the S3 bucket that contains the files to sync.                                                                                      | `dz-olake-testing` |
-| AWS Region                 | AWS Region where the bucket exists. Required so OLake Go calls the correct regional S3 endpoint.                                            | `us-east-1` |
+| AWS Region                 | AWS Region where the bucket exists, so OLake Go calls the correct regional S3 endpoint. Change it to the region your bucket is in. | `us-east-1` (Default) |
 | Access Key ID              | AWS access key ID for authentication. Optional if using IAM roles or instance profiles.                                                     | `<YOUR_KEY>` |
 | Secret Access Key          | AWS secret access key for authentication. Optional if using IAM roles or instance profiles.                                                 | `<YOUR_SECRET>` |
-| Path Prefix                | Optional key prefix to limit discovery and sync to objects under this path.                                                                 | `data/` |
+| Path Prefix                | Key prefix (folder path) to read under. Leading and trailing `/` are removed, and the prefix is matched as plain text, so `data` also matches `data-archive/`. Each first-level folder below it becomes a stream. | `data` |
 | Custom Endpoint            | S3 API endpoint URL. Optional for AWS S3; required for S3-compatible storage such as MinIO.                                                 | `https://minio.example.com` |
-| File Pattern               | Regular expression to filter object keys by name.                                                                                           | `.*\.csv$` |
-| File Format `required`     | Format of files in the bucket. OLake Go uses this to determine how to read and process files during sync. Additional format-specific fields appear in this section when applicable. | <ul> <li>`CSV`</li> <li>`JSON`</li> <li>`Parquet`</li> <li>`XML`</li> </ul> |
-| Compression Type           | Compression applied to files in the bucket.                                                                                                 | <ul> <li>`none`</li> <li>`gzip`</li> <li>`zip`</li> </ul> |
+| File Pattern               | Regular expression (Go RE2 syntax, no lookaheads) matched against the full object key, for example `data/users/2024-01-01/users.csv`. It matches anywhere in the key unless anchored with `^` or `$`. | `.*\.csv$` |
+| File Format `required`     | Format of files in the bucket. OLake Go uses this to determine how to read and process files during sync. Additional format-specific fields appear in this section when applicable. | <ul> <li>`CSV` (Default)</li> <li>`JSON`</li> <li>`Parquet`</li> <li>`XML`</li> </ul> |
+| Compression Type           | Compression applied to files in the bucket. Set `gzip` to include `.gz` files (plain files are still read). | <ul> <li>`none`</li> <li>`gzip`</li> </ul> |
 | Delimiter                  | Field separator for CSV files. Shown when **File Format** is `CSV`.                                                                         | `,` |
-| Has Header                 | Whether CSV files include a header row. Shown when **File Format** is `CSV`.                                                                | Enabled |
+| Has Header                 | Whether CSV files include a header row. When off, columns are named `column_0`, `column_1`, ... Shown when **File Format** is `CSV`.         | Enabled |
 | Skip Rows                  | Number of rows to skip at the start of each CSV file. Shown when **File Format** is `CSV`.                                                  | `0` |
-| Quote Character            | Quote character used in CSV files. Shown when **File Format** is `CSV`.                                                                     | `"` |
+| Quote Character            | Only `"` is supported as the quote character. Leave it as `"`: any non-empty value turns on lenient quote parsing, and an empty value makes the sync skip rows with stray quotes, logging a warning for each (a stray quote in the header row fails the file). Shown when **File Format** is `CSV`. | `"` |
 
 #### Additional configuration
 
 | Field       | Description                                                                        | Example Value |
 | ----------- | ---------------------------------------------------------------------------------- | ------------- |
-| Retry Count | Number of retry attempts for failures.                                             | `3` |
-| Max Threads | Maximum number of worker threads the connector can spin up for parallel tasks.     | `3` |
+| Retry Count | Number of times OLake Go retries a failed operation before the sync fails. Accepts 0 to 10.                 | `3` (Default) |
+| Max Threads | Maximum number of worker threads the connector can spin up for parallel tasks. Accepts 1 to 20. | `3` (Default) |
 
 :::info[AWS Authentication]
 - **Access Key ID** and **Secret Access Key** are optional for AWS S3. If omitted, the driver uses AWS default credential chain (IAM roles, environment variables, instance profiles, ECS task roles). This is the **recommended approach** for production deployments. If you provide one credential, you must provide both.
-- **Access Key ID**, **Secret Access Key** and **Endpoint** is required for non AWS S3 services.
+- **Access Key ID**, **Secret Access Key** and **Custom Endpoint** are required for non AWS S3 services.
 :::
 
 ### 3. Format-Specific Configuration
@@ -299,11 +315,11 @@ Additional fields for CSV files:
 | Field | Description | Default | 
 |-------|-------------|---------|
 | Delimiter | Field separator character | `,` |
-| Has Header | Whether CSV files contain a header row | `true` |
+| Has Header | Whether CSV files contain a header row. When off, columns are named `column_0`, `column_1`, ... | `true` |
 | Skip Rows | Number of rows to skip at the beginning of CSV files | `0` |
-| Quote Character | Quote character for CSV files | `"` |
+| Quote Character | Only `"` is supported; any non-empty value turns on lenient quote parsing | `"` |
 
-**Compression**: Automatically detected from file extension (`.csv.gz` = gzipped)
+**Compression**: Set **Compression Type** to `gzip` to include `.csv.gz` files (plain files are still read). With the default `none`, `.gz` files are skipped.
 
 </TabItem>
 
@@ -313,14 +329,14 @@ Additional fields for JSON files:
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| Line Delimited | Use line-delimited JSON (JSONL) format instead of JSON array. | `true` |
+| Line Delimited | Use `true` for JSONL and single-object files, and `false` for files that hold one JSON array. Sync does not auto-detect the format. | `true` |
 
 **Supported Formats**:
-- JSONL (newline-delimited): `{"id": 1}\n{"id": 2}`
-- JSON Array: `[{"id": 1}, {"id": 2}]`
-- Single Object: `{"data": [...]}`
+- JSONL (newline-delimited), with Line Delimited `true`: `{"id": 1}\n{"id": 2}`
+- Single Object, with Line Delimited `true`: `{"data": [...]}`
+- JSON Array, with Line Delimited `false`: `[{"id": 1}, {"id": 2}]`
 
-**Compression**: Automatically detected (`.json.gz`, `.jsonl.gz`)
+**Compression**: Set **Compression Type** to `gzip` to include `.json.gz` and `.jsonl.gz` files. With the default `none`, they are skipped.
 
 </TabItem>
 
@@ -354,7 +370,7 @@ Additional fields for XML files:
 
 ### 4. Test Connection
 
-- Once the connection is validated, the S3 source is created. Jobs can then be configured using this source
+- Click **Create**. OLake Go tests the connection and, when it succeeds, saves the source and shows **Source is connected and saved successfully**. Jobs can then be configured using this source.
 - In case of connection failure, refer to the [Troubleshooting section](#troubleshooting)
 
 </TabItem>
@@ -365,7 +381,7 @@ Additional fields for XML files:
 
     - Once the OLake CLI is setup, create a folder to store configuration files such as `source.json` and `destination.json`.
 
-    The `source.json` file for postgres must contain these mandatory fields.
+    The `source.json` file for S3 must contain these mandatory fields.
 
 ### 2. Provide Configuration Details
 
@@ -391,7 +407,7 @@ An example `source.json` file will look like this:
 
 :::info[AWS Authentication]
 - **Access Key ID** and **Secret Access Key** are optional for AWS S3. If omitted, the driver uses AWS default credential chain (IAM roles, environment variables, instance profiles, ECS task roles). This is the **recommended approach** for production deployments. If you provide one credential, you must provide both.
-- **Access Key ID**, **Secret Access Key** and **Endpoint** is required for non AWS S3 services.
+- **Access Key ID**, **Secret Access Key** and **Custom Endpoint** are required for non AWS S3 services.
 :::
 
 ### 3. Format-Specific Configuration Examples
@@ -401,6 +417,10 @@ An example `source.json` file will look like this:
 <TabItem value="csv-cli" label="CSV Format">
 
 <S3SourceConfigCSV />
+
+:::warning[Set every CSV field]
+The CSV defaults apply only when the `csv` block is left out. If you add a `csv` block, set every field (`delimiter`, `has_header`, `skip_rows` and `quote_character`), as in the full block above: a partial block does not inherit the defaults. Without `delimiter`, discovery fails. Without `has_header`, the header row is not used for column names (columns are named `column_0`, `column_1`, ...), and the sync can fail on the header values.
+:::
 
 </TabItem>
 
@@ -426,7 +446,7 @@ An example `source.json` file will look like this:
 
 ### 4. Check Source Connection
 
-To verify the database connection following command needs to be run:
+To verify the S3 connection following command needs to be run:
 
 ```bash title="check command"
 docker run --pull=always \
@@ -463,7 +483,7 @@ check \
 ### 1. Connection Failed - Access Denied
 
 ```logs
-ERROR failed to list objects: AccessDenied: Access Denied
+failed to list objects in bucket: ... AccessDenied: Access Denied
 ```
 
 **Cause**: Insufficient IAM permissions or incorrect credentials
@@ -483,20 +503,23 @@ ERROR failed to list objects: AccessDenied: Access Denied
   }
   ```
 - **AWS Credential Chain Order**:
-  1. Static credentials in config (access_key_id, secret_access_key)
-  2. Environment variables (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
-  3. IAM role attached to EC2 instance/ECS task
-  4. AWS credentials file (~/.aws/credentials)
+  1. Static credentials in config (access_key_id, secret_access_key), used when both are set
+  2. Environment variables (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, or a web identity token through AWS_WEB_IDENTITY_TOKEN_FILE)
+  3. Shared credentials and config files (~/.aws/credentials, ~/.aws/config)
+  4. ECS task role
+  5. EC2 instance profile
+
+  Steps 2 to 5 are the [AWS SDK for Go v2 default chain](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html) (checked Nov 2026).
 - For MinIO/LocalStack: Ensure credentials match server configuration
 
 ### 2. No Streams Discovered
 
-**Cause**: Files not organized in folders or incorrect path_prefix
+**Cause**: Incorrect path_prefix, file extensions that do not match the file format, or `.gz` files with Compression set to `none`
 
 **Solution**:
-- S3 connector requires folder structure: `bucket/prefix/stream_name/files`
+- A stream is the first folder under `path_prefix` (`bucket/prefix/stream_name/files`). A file directly under the prefix becomes its own stream, named after the file.
 - Check path_prefix matches your structure
-- Verify file extensions match format (`.csv`, `.json`, `.parquet`)
+- Verify file extensions match format (`.csv`, `.json`, `.jsonl`, `.xml`, `.parquet`), and set Compression to `gzip` for `.gz` files
 - Example command to verify:
   ```bash
   aws s3 ls s3://bucket-name/prefix/ --recursive
@@ -505,7 +528,7 @@ ERROR failed to list objects: AccessDenied: Access Denied
 ### 3. Schema Inference Failed - CSV
 
 ```logs
-ERROR failed to infer schema: invalid delimiter or header configuration
+failed to infer schema: ...
 ```
 
 **Cause**: Incorrect CSV configuration
@@ -516,11 +539,16 @@ ERROR failed to infer schema: invalid delimiter or header configuration
 - Ensure all rows have same column count
 - Test with a small sample file first
 
-### 4. JSON Format Not Detected
+### 4. JSON Sync Writes No Rows
 
-**Cause**: Mixed JSON formats in same folder or invalid JSON
+```logs
+Error reading JSON record 0: ...
+```
+
+**Cause**: `line_delimited` does not match the files. Discover detects JSON arrays automatically, but sync does not. Mixed JSON formats in the same folder or invalid JSON cause the same error.
 
 **Solution**:
+- Set **Line Delimited** (`line_delimited`) to `false` for files that hold one JSON array, and to `true` for JSONL or single-object files
 - Keep JSONL and JSON Array formats in separate folders/streams
 - Validate JSON syntax: `jq . < file.json`
 - Ensure consistent field names across records
@@ -529,7 +557,7 @@ ERROR failed to infer schema: invalid delimiter or header configuration
 ### 5. Parquet File Cannot Be Read
 
 ```logs
-ERROR failed to read parquet schema: not a parquet file
+failed to open parquet file: ...
 ```
 
 **Cause**: Corrupted file or invalid Parquet format
@@ -569,13 +597,15 @@ ERROR dial tcp: i/o timeout
 
 ### 8. Files Not Syncing Despite Being Present
 
-**Cause**: File extension mismatch or compression not detected
+**Cause**: File extension mismatch, or `.gz` files with Compression set to `none`
 
 **Solution**:
 - Ensure file extensions match format:
   - CSV: `.csv` or `.csv.gz`
   - JSON: `.json`, `.jsonl`, `.json.gz`, `.jsonl.gz`
+  - XML: `.xml` or `.xml.gz`
   - Parquet: `.parquet`
+- `.gz` files are read only when Compression is `gzip`
 - Check file size is non-zero: `aws s3 ls s3://bucket/prefix/ --recursive --human-readable`
 - Verify files are in correct folder structure
 
@@ -607,10 +637,8 @@ FATAL runtime: out of memory
 
 ---
 
-## Changelog
+{/* ## Changelog
 
-| Date of Release | Version | Description |
-| --------------- | ------- | ----------- |
-| TBD | v0.4.0 | Initial S3 source connector release |
+The S3 source shipped in OLake Go v0.3.12. Later changes are listed in the [OLake Go release notes](/docs/release/ingestion/overview/).
 
----
+--- */}
