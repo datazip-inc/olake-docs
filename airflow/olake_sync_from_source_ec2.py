@@ -222,12 +222,21 @@ sudo aws s3 sync --region {AWS_REGION_NAME} s3://{S3_BUCKET}/{S3_PREFIX} $EC2_CO
 # current state version, and OLake Go writes state.json next to source.json when it finishes.
 # An empty {{}} state file would pin a new pipeline to the legacy state version 0.
 STATE_FLAG=""
-echo "Fetching state file from object storage..."
-if sudo aws s3 cp --region {AWS_REGION_NAME} s3://{S3_BUCKET}/{S3_STATE_KEY_PATH} $EC2_STATE_FILE && [ -s $EC2_STATE_FILE ]; then
+echo "Checking for a saved state file in object storage..."
+set +e
+HEAD_ERR=$(sudo aws s3api head-object --region {AWS_REGION_NAME} --bucket {S3_BUCKET} --key {S3_STATE_KEY_PATH} 2>&1 >/dev/null)
+HEAD_EXIT=$?
+set -e
+if [ $HEAD_EXIT -eq 0 ]; then
+  sudo aws s3 cp --region {AWS_REGION_NAME} s3://{S3_BUCKET}/{S3_STATE_KEY_PATH} $EC2_STATE_FILE || {{
+    echo "ERROR: Failed to download the saved state file."; exit 1;
+  }}
   STATE_FLAG="--state /mnt/config/state.json"
-else
+elif echo "$HEAD_ERR" | grep -q "(404)"; then
   echo "INFO: No saved state found. This run starts a new sync without --state."
   sudo rm -f $EC2_STATE_FILE
+else
+  echo "ERROR: Could not check for the saved state file: $HEAD_ERR"; exit 1
 fi
 
 echo "Pulling container image: {OLAKE_IMAGE}..."
