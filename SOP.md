@@ -194,6 +194,7 @@ olake-docs/
   tags: [tag1, tag2]
   description: Brief description
   image: /img/blog/cover/post-slug-cover.webp
+  promote: # required: true for an engineering post (pinned to the top of /blog/), false for an SEO post
   ---
   ```
 - **Image Organization**:
@@ -872,6 +873,7 @@ blog/
    image: ./img/blog/2025/10/cover.png
    date: 2025-10-06
    draft: false
+   promote: # required: true for an engineering post (pinned to the top of /blog/), false for an SEO post
    ---
    ```
 
