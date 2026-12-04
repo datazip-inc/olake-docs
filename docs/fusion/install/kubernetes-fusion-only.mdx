@@ -1,0 +1,169 @@
+---
+title: "Deploy OLake Fusion Only on Kubernetes"
+description: "Install OLake Fusion on Kubernetes without OLake ingestion: OLake UI, Fusion, the Spark optimizer, PostgreSQL and log storage from one Helm values file."
+sidebar_position: 3
+---
+
+# OLake Fusion Only: Kubernetes Installation with Helm
+
+Use this guide when your Iceberg tables are written by other tools and you only need **Maintenance** (compaction and snapshot cleanup). It installs OLake UI, Fusion, the Spark optimizer, PostgreSQL and MinIO for logs. It does not install the OLake workers or Temporal.
+
+To run ingestion and Maintenance together, see [Fusion + OLake Go](/docs/fusion/install/kubernetes-compaction/) instead.
+
+:::info Version requirements
+Helm chart **`olake-0.0.38`** or later and OLake UI **`v0.9.4`** or later. Check the chart version with `helm search repo olake/olake` after step 1. Older charts do not know `ingestion.enabled` and install OLake Go as well.
+:::
+
+## What Gets Installed
+
+| Component | Purpose | Suggested RAM / vCPU |
+| --- | --- | --- |
+| OLake UI | Web interface for catalogs, tables and runs | 4 GB / 2 |
+| Fusion | Plans and schedules compaction and cleanup | 8 GB / 4 |
+| Spark optimizer | Runs the compaction work; starts Spark executors when a run needs them | 1 GB |
+| Spark executors | Created during runs, 4 GB each by default | 4 GB each |
+| PostgreSQL | Stores catalogs, table settings and run history | 4 GB / 2 |
+| MinIO | Stores the logs of each run (S3-compatible, in the cluster) | 256 MB |
+
+You also need:
+
+- **Kubernetes 1.19+**, **Helm 3.2.0+** and `kubectl`.
+- A **StorageClass** for the PostgreSQL and MinIO volumes (`kubectl get storageclass`).
+
+## Decide Before Installing
+
+Some settings are used when the chart is first installed and cannot simply be changed later. Put them in your values file before step 3:
+
+- **Admin user:** the OLake UI login is created once, at the first install. To use your own username and password, set them now (see [Admin user](/docs/fusion/install/kubernetes-configuration/#initial-user-setup)).
+- **PostgreSQL:** catalogs, table settings and run history are stored in the built-in PostgreSQL unless you choose an [external PostgreSQL](/docs/fusion/install/kubernetes-configuration/#external-postgresql-configuration) now. Switching later does not move existing data.
+- **Log storage:** run logs go to the built-in MinIO unless you choose [your own S3 bucket](/docs/fusion/install/kubernetes-configuration/#s3-log-file-storage-configuration) now. Switching later leaves earlier logs in MinIO.
+- **Storage class:** on clusters without a default StorageClass (for example AWS EKS), set `global.storageClass`. It cannot be changed after the volumes are created.
+
+## Install
+
+### 1. Add the OLake Helm repository
+
+```bash
+helm repo add olake https://datazip-inc.github.io/olake-helm
+helm repo update
+```
+
+### 2. Create a values file
+
+Save this as `fusion-only.yaml`. You use the same file for every install and upgrade, so the Fusion-only setup is never lost on upgrade.
+
+```yaml
+# fusion-only.yaml
+ingestion:
+  enabled: false        # no OLake workers or Temporal
+fusion:
+  enabled: true
+global:
+  logFileStorageMode: s3   # run logs go to S3; the built-in MinIO is used by default
+```
+
+<details>
+<summary><b>Example: AWS EKS, AWS Glue catalog, logs in your own S3 bucket, one IAM role (IRSA)</b></summary>
+
+```yaml
+# fusion-only.yaml
+ingestion:
+  enabled: false
+fusion:
+  enabled: true
+global:
+  storageClass: "gp2"
+  logFileStorageMode: s3
+s3LogFileStorage:
+  bucket: "my-olake-logs"
+  region: "us-east-1"
+  minio:
+    enabled: false          # use your own bucket instead of the built-in MinIO
+  external:
+    role:
+      enabled: true
+      annotations:
+        eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/olake-fusion-role"
+```
+
+The role is added to the service accounts of Fusion and its Spark pods (`olake-fusion`) and of OLake UI (`olake-job`), so it must:
+
+- allow access to the Glue catalog and the S3 data of your tables (see [Glue IAM permissions](/docs/writers/iceberg/catalog/glue/#2-aws-iam-permissions)) and read/write access to `my-olake-logs`;
+- trust the service accounts `olake-fusion` and `olake-job` in your namespace (the names assume the release is called `olake`).
+
+</details>
+
+### 3. Install the chart
+
+```bash
+helm install olake olake/olake -f fusion-only.yaml
+```
+
+### 4. Open OLake UI
+
+```bash
+kubectl port-forward svc/olake-ui 8000:8000
+```
+
+Open `http://localhost:8000` and log in with `admin` / `password`. You land on **Maintenance → Tables**.
+
+To check the install, `kubectl get pods` includes `olake-ui`, `olake-fusion`, `olake-fusion-optimizer`, `postgresql-0` and `olake-minio-0`, and no `olake-workers` or `temporal`. These names assume the release is called `olake`, as in the command above.
+
+### 5. Add a catalog and schedule maintenance
+
+There are no OLake destinations to import from, so add each catalog by entering its details. Then turn on maintenance for your tables. Follow [Configure your first compaction](/docs/fusion/getting-started/configure-first-compaction/).
+
+## Configuration
+
+Every setting of the chart can be used in a Fusion-only install, and all of them are described in [Configuration](/docs/fusion/install/kubernetes-configuration/). Add the ones you need to `fusion-only.yaml` and run the [upgrade](#upgrade) command. Commonly needed:
+
+- [Cloud access for your catalogs](/docs/fusion/install/kubernetes-configuration/#cloud-integration) (AWS Glue, S3), so Fusion and the Spark pods can read and rewrite your tables
+- [Your own S3 bucket for logs](/docs/fusion/install/kubernetes-configuration/#s3-log-file-storage-configuration) instead of the built-in MinIO
+- [External PostgreSQL](/docs/fusion/install/kubernetes-configuration/#external-postgresql-configuration)
+- [Admin user](/docs/fusion/install/kubernetes-configuration/#initial-user-setup)
+- [Spark optimizer sizing](/docs/fusion/install/kubernetes-configuration/#customizing-fusion-spark-optimizer-configuration) and [node placement](/docs/fusion/install/kubernetes-configuration/#fusion-compaction-scheduling)
+- [Private container registry](/docs/fusion/install/kubernetes-configuration/#private-container-registry); a Fusion-only install needs only `olakego/ui`, `olakego/fusion`, `olakego/fusion-spark`, `olakego/minio` (with the built-in MinIO), `library/postgres`, `library/busybox` and `curlimages/curl`
+
+## Upgrade
+
+Always pass the same values file:
+
+```bash
+helm repo update
+helm upgrade olake olake/olake -f fusion-only.yaml
+```
+
+Without `-f fusion-only.yaml`, the upgrade falls back to the chart defaults and installs the OLake workers and Temporal.
+
+To pick up new `latest` images without changing the chart:
+
+```bash
+kubectl rollout restart deployment/olake-ui
+kubectl rollout restart deployment/olake-fusion
+kubectl rollout restart deployment/olake-fusion-optimizer
+```
+
+## Troubleshooting
+
+```bash
+# OLake UI logs
+kubectl logs -l app.kubernetes.io/name=olake-ui -f
+
+# Fusion logs
+kubectl logs -l app.kubernetes.io/component=fusion -f
+
+# Fusion's database setup step (when the Fusion pod stays in Init)
+kubectl logs deploy/olake-fusion -c create-fusion-database
+```
+
+- **Fusion pod stays in `Init`:** the `create-fusion-database` step could not reach PostgreSQL or create the database. Its log names the user, host and database.
+- **Maintenance pages show an error:** Fusion is still starting or not running. OLake UI connects to Fusion when it is needed, so it recovers on its own once Fusion is up.
+- **`olake-ui` does not start and logs `needs ENABLE_INGESTION=true`:** `gitops.enabled` is set. GitOps manages ingestion jobs, so turn it off for a Fusion-only install.
+
+## Uninstall
+
+```bash
+helm uninstall olake
+```
+
+The PostgreSQL and MinIO volumes are kept, so catalogs, table settings and run logs survive a reinstall. Delete their PersistentVolumeClaims (`kubectl get pvc`) to remove the data.
