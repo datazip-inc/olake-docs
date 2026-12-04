@@ -1,0 +1,162 @@
+---
+title: "OLake Go vs Debezium, Flink and Spark | Postgres to Iceberg Comparison"
+seo_title: "OLake vs Debezium, Flink, Spark: Postgres to Iceberg"
+description: "Compare OLake Go with Debezium + Kafka, Flink and Spark for Postgres to Apache Iceberg. Benchmark of full load and CDC speed, CPU, memory and correctness."
+keywords: [OLake vs Debezium, OLake vs Flink, OLake vs Spark, Postgres to Iceberg comparison, Postgres to Iceberg benchmark, Postgres CDC to Iceberg, Debezium alternative, Flink CDC Iceberg, Kafka Connect Iceberg sink, Iceberg ingestion POC]
+sidebar_label: OLake Go vs Debezium, Flink, Spark
+sidebar_position: 4
+---
+
+# OLake Go vs Debezium, Flink and Spark: Postgres to Iceberg Comparison
+
+This page compares four pipelines that replicate one PostgreSQL table into **Apache Iceberg on AWS Glue**: **OLake Go**, **Debezium + Kafka + Iceberg sink**, **Flink** and **Debezium + Kafka + Spark**. All four ran on the same machine, against the same source table, one pipeline at a time.
+
+The benchmark measures **full-load speed**, **Change Data Capture (CDC) catch-up speed**, **CPU**, **memory** and **data correctness**, then tests updates, deletes, a schema change and reads from four query engines. Run date: **19th Nov 2026**.
+
+:::info
+Every result is a **single run**. Treat differences under about 15% as noise. This page ranks each measured item on its own and does not name an overall winner.
+:::
+
+## Pipelines Compared
+
+| Pipeline | What it is |
+| --- | --- |
+| **OLake Go** | One process that reads Postgres and writes Iceberg. It exits when the sync is done. |
+| **Debezium + Kafka + Iceberg sink** | Debezium 3.0.8 reads Postgres into Kafka. The Kafka Connect Iceberg sink (older Tabular build 0.6.19) writes Iceberg. |
+| **Flink** | One Flink job, in SQL mode. The Flink CDC connector reads Postgres and the Iceberg Flink connector writes Iceberg. No Kafka. |
+| **Debezium + Kafka + Spark** | Debezium reads Postgres into Kafka. Spark Structured Streaming writes Iceberg. |
+
+## Workload
+
+- **Dataset:** a copy of the TPC-H `customer` table with **45,000,000 rows** and 8 columns.
+- **Full load:** each pipeline snapshots the 45,000,000-row table.
+- **CDC:** all pipelines are stopped, then **10,000,000 new rows** are inserted (100 transactions of 100,000 rows). Each pipeline resumes from its saved position and is timed until the backlog is committed.
+- **Write mode:** append-only for the speed runs, upsert for the feature tests.
+- **Timing:** from tool start until the Iceberg table in Glue shows the full committed row count.
+
+## Environment
+
+- **Source database:** Amazon RDS for PostgreSQL 16.15, SSL `require`
+- **Destination:** Apache Iceberg on AWS Glue with an Amazon S3 warehouse, region `ap-south-1`
+- **Benchmark compute:** one c7i.16xlarge (64 vCPU, 123 GiB), in the same region as source and destination
+- **Memory limit:** 32 GB for each pipeline
+- **Parallelism:** 16 threads requested for every pipeline
+
+:::note
+The **same source table and compute** were used for all four pipelines.
+:::
+
+## Full Load Results
+
+| Pipeline | Rows Processed | Total Time | Avg Throughput (rows/sec) |
+| --- | ---: | ---: | ---: |
+| Flink | 45,000,000 | 98 s | 459,000 |
+| **OLake Go** | 45,000,000 | 129 s | 350,000 |
+| Debezium + Kafka + Spark | 45,000,000 | 353 s | 127,000 |
+| Debezium + Kafka + Iceberg sink | 45,000,000 | 444 s | 101,000 |
+
+**Key observations:**
+
+- Flink was fastest on full load. OLake Go was second, at about 76% of Flink's throughput.
+- OLake Go was about 2.7 times faster than Debezium + Kafka + Spark and about 3.5 times faster than Debezium + Kafka + Iceberg sink.
+- Debezium 3.0.8 used one snapshot thread for the table, with `snapshot.max.threads=16` set. OLake Go and Flink loaded the table in parallel.
+- All four places are outside the 15% noise range.
+
+## CDC Results (Insert-only; 10M rows)
+
+| Pipeline | Rows Processed | Total Time | Avg Throughput (rows/sec) |
+| --- | ---: | ---: | ---: |
+| **OLake Go** | 10,000,000 | 103 s | 97,000 |
+| Debezium + Kafka + Spark | 10,000,000 | 149 s | 67,000 |
+| Flink | 10,000,000 | 154 s | 65,000 |
+| Debezium + Kafka + Iceberg sink | 10,000,000 | 172 s | 58,000 |
+
+**Key observations:**
+
+- OLake Go was fastest on CDC catch-up, about 1.4 times faster than the next pipeline.
+- Places 2 to 4 are each within 15% of the next place, so only OLake Go's lead is outside the noise range.
+
+## Resource Utilization
+
+| Metric | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
+| --- | ---: | ---: | ---: | ---: |
+| Peak memory, full load (GB) | 5.4 | 14.2 | 21.3 | 23.1 |
+| Peak memory, CDC (GB) | 1.2 | 9.8 | 16.5 | 23.9 |
+| CPU per 1M rows, full load (core-seconds) | 41 | 21 | 24 | 39 |
+| CPU per 1M rows, CDC (core-seconds) | 48 | 29 | 21 | 17 |
+| Services running between syncs | 0 | 2 | 2 | 3 |
+| Data files written | 11 | 19 | 128 | 304 |
+
+**Key observations:**
+
+- OLake Go had the lowest peak memory in both phases.
+- OLake Go used the most CPU per row in both phases. CPU figures are rough, from 8 to 37 samples per run. On full load, 21 and 24 are within noise of each other, and so are 39 and 41.
+- OLake Go exits after a sync. The other three keep services running between syncs: Flink keeps a JobManager and a TaskManager, the Debezium pipelines keep Kafka and Kafka Connect, and the Spark pipeline also keeps Spark. Their idle cost was not measured.
+- Total cost was not measured. A money figure needs a machine price, running hours per day and data volume.
+
+## Data Correctness
+
+After the full load and the CDC workload, each Iceberg table was compared with the source.
+
+| Table written by | Rows | Distinct keys | `sum(c_acctbal)` | Size |
+| --- | ---: | ---: | ---: | ---: |
+| Source (Postgres) | 55,000,000 | 55,000,000 | 247486409332.26 | |
+| OLake Go | 55,000,000 | 55,000,000 | 247486409332.26 | 3.20 GB |
+| Debezium + Kafka + Iceberg sink | 55,000,000 | 55,000,000 | 247486409332.26 | 3.12 GB |
+| Flink | 55,000,000 | 55,000,000 | 247486409332.26 | 3.24 GB |
+| Debezium + Kafka + Spark | 55,000,000 | 55,000,000 | 247486409332.26 | 3.26 GB |
+
+No pipeline lost or duplicated a row, including across the stop and resume between full load and CDC.
+
+## Feature Tests
+
+These tests used a separate 1,000,000-row table with every pipeline in upsert mode.
+
+| Test | OLake Go | Debezium + Kafka + Iceberg sink | Flink | Debezium + Kafka + Spark |
+| --- | --- | --- | --- | --- |
+| Updates applied correctly | Yes | Yes | Yes | Yes |
+| Deleted rows | Kept as rows with `_op_type = 'd'` | Removed | Removed | Removed |
+| Delete files written | Equality by default. Position or deletion vectors with `update_type` | Equality | Equality | Position |
+| Removing equality deletes | Built in: set `update_type = pos`, the next sync rewrites them | Separate Spark maintenance job | Separate Spark maintenance job | Not needed |
+| New source column | Added automatically | Added with `evolve-schema-enabled=true` | Dropped silently, job kept running | Dropped silently, job kept running |
+| Decimal column in Iceberg | decimal | double | decimal | double |
+| Source `NOT NULL` kept | No | Yes | Key column only | No |
+| Extra columns added to the table | 5 OLake columns | None | None | None |
+| Workarounds needed in the runs | None | Upsert only in the older, unmaintained sink build | Job cancelled over REST | Custom merge code for updates and deletes |
+
+**Key observations:**
+
+- OLake Go keeps each deleted source row as a row with `_op_type = 'd'`. A reader gets the source row count with `WHERE _op_type <> 'd'`.
+- The Kafka Iceberg sink result is for the older Tabular build. The current Apache sink only appends, so it has no upsert or delete handling.
+- Flink ran in SQL mode, where the column list is fixed in the job. Flink documents schema evolution for its YAML pipeline mode, which was not run here.
+- Only an added column was tested. Dropped, renamed and retyped columns were not.
+
+## Query Engine Reads
+
+Every table was read back by four engines. Each one computed row count, distinct keys and `sum(c_acctbal)`.
+
+| Reader | Append-only tables, all four pipelines | Upsert tables with equality deletes | Upsert tables with position deletes |
+| --- | --- | --- | --- |
+| Spark 3.5.3 | Correct | Correct | Correct |
+| Trino 476 | Correct | Correct | Correct |
+| Flink 1.19.3 | Correct | Correct | Correct |
+| PyIceberg 0.8.1 | Correct | Refuses to read | Correct |
+
+- PyIceberg does not read equality deletes. OLake Go, the Kafka Iceberg sink and Flink write them by default in upsert mode.
+- In OLake Go, setting `update_type = pos` rewrote the equality deletes on the next sync, and PyIceberg then read the table. The Kafka sink and Flink tables needed a separate Spark `rewrite_data_files` job first.
+- On the two Debezium tables, Flink's sum differed by 0.06 and 0.03, because those tables store `c_acctbal` as double.
+- OLake Go also wrote a 1,000,000-row table into Snowflake's Horizon catalog with deletion vectors. After inserts, deletes and updates, Snowflake SQL returned the same row count, distinct keys and sum as the source.
+
+## Implementation Considerations
+
+- **Single runs.** Each number comes from one run on one table. Differences under about 15% are noise.
+- **Not the same test as the ingestion benchmark.** The [Ingestion Benchmarks](/docs/benchmarks/ingestion) page uses a 4,008,587,913-row dataset on different machines. Do not mix numbers from the two pages.
+- **Scheduled against continuous.** OLake Go runs as scheduled jobs and exits after each sync. The other three pipelines run continuously.
+- **Kafka Iceberg sink build.** All runs used the older Tabular build 0.6.19. Its upsert results do not apply to the current Apache sink.
+
+## Full Results
+
+The complete results, including every table above in full detail and a 31-row feature comparison from each project's documentation and code, are in the OLake Go repository:
+
+- [Measured pipeline comparison](https://github.com/datazip-inc/olake-go/blob/master/docs/research/postgres-to-iceberg-pipeline-comparison.md)
+- [Feature-by-feature comparison](https://github.com/datazip-inc/olake-go/blob/master/docs/research/postgres-to-iceberg-feature-comparison.md)
