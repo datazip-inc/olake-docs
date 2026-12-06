@@ -28,7 +28,7 @@ function getLatestOlakeRelease() {
       return A[0] - B[0] || A[1] - B[1] || A[2] - B[2]
     })
 
-  if (!files.length) return { version: '', label: 'OLake', docPath: '/docs/release/ingestion' }
+  if (!files.length) return { version: '', label: 'OLake Go', docPath: '/docs/release/ingestion/overview/' }
 
   const newest = files[files.length - 1]
   let version = newest.version
@@ -41,7 +41,7 @@ function getLatestOlakeRelease() {
   } catch {
     /* fall back to the filename version */
   }
-  return { version, label: `OLake v${version}`, docPath: `/docs/release/ingestion/${newest.file}` }
+  return { version, label: `OLake Go v${version}`, docPath: `/docs/release/ingestion/${newest.file}` }
 }
 
 const latestOlakeRelease = getLatestOlakeRelease()
@@ -51,7 +51,7 @@ const latestOlakeRelease = getLatestOlakeRelease()
 const config = {
   title: 'OLake',
   tagline:
-    'Open-source tool for replicating databases to Apache Iceberg and data lakehouses, with change data capture (CDC) from Postgres, MySQL, MongoDB, Oracle, SQL Server, DB2, Kafka and S3. Benchmarked at 580,113 rows per second on a 4-billion-row Postgres full load.',
+    'Open-source tool for replicating databases, Kafka and S3 to Apache Iceberg and Parquet, with change data capture (CDC) from Postgres, MySQL/MariaDB, MongoDB and SQL Server, streaming from Kafka, and full or incremental sync from Oracle, Db2 and S3. Benchmarked at 580,113 rows per second on a 4-billion-row Postgres full load.',
   favicon: 'img/logo/olake-blue.svg',
 
   // Exposed to components via useDocusaurusContext().siteConfig.customFields
@@ -505,6 +505,10 @@ const config = {
         redirects: [
           // /ai-lake was a client-side redirect page to /contact/; now a real redirect (not in the sitemap)
           { to: '/contact', from: '/ai-lake' },
+          // wal2json is not supported and its page was removed; the page still got search traffic for "wal2json",
+          // and the logical replication runbook covers output plugins. scripts/runbooks/check.mjs fails while the
+          // target is unlisted, so this redirect only ships together with that runbook.
+          { to: '/docs/runbooks/postgres/enable-logical-replication/', from: '/docs/connectors/postgres/wal2json_plugin' },
           // URLs that still get search traffic (Search Console) but had no redirect
           // Author pages removed for authors without posts
           { to: '/blog/authors', from: '/blog/authors/pavan' },
@@ -1451,6 +1455,10 @@ const config = {
             from: '/docs/connectors'
           },
           {
+            to: '/docs/connectors/kafka/',
+            from: '/docs/connectors/kafka/overview'
+          },
+          {
             to: '/docs/install/docker-cli/#streams-config',
             from: '/iceberg/docs/core/configs/catalog/'
           },
@@ -1539,7 +1547,7 @@ const config = {
             from: '/docs/connectors/getting-started/olake-ui/'
           },
           {
-            to: 'https://github.com/datazip-inc/olake',
+            to: 'https://github.com/datazip-inc/olake-go',
             from: '/github'
           }
         ]

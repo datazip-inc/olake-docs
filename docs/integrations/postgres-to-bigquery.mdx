@@ -39,7 +39,7 @@ integration:
     - q: "Why Iceberg on BigLake rather than loading BigQuery tables?"
       a: "An Iceberg table in a bucket you own is one copy that BigQuery, Spark, DuckDB, Trino and Flink all read, with no load job and no export. Native BigQuery tables are faster to query but make BigQuery the only reader, and a second engine means a second copy. Keep the Iceberg tables as the shared source and load a hot slice into a native table when a dashboard needs it."
     - q: "Which Postgres data types change on the way to BigQuery?"
-      a: "numeric columns become Iceberg double and show up in BigQuery as FLOAT64, so round at query time when you need exact decimal arithmetic. timestamptz becomes TIMESTAMP in UTC. integer and bigint become INT64, varchar and text become STRING, and json and jsonb arrive as STRING, which PARSE_JSON turns back into JSON."
+      a: "numeric columns become Iceberg double and show up in BigQuery as FLOAT64, so round at query time when you need exact decimal arithmetic. This page was tested on OLake Go v1.1.0; jobs created on v1.2.0 and above write numeric and decimal columns as exact decimal(p,s). timestamptz becomes TIMESTAMP in UTC. integer and bigint become INT64, varchar and text become STRING, and json and jsonb arrive as STRING, which PARSE_JSON turns back into JSON."
     - q: "What does OLake Go need on the Postgres side?"
       a: "wal_level set to logical, a replication slot and a publication for the tables, and a user with the REPLICATION attribute and SELECT on the tables. Hosted Postgres on Cloud SQL, AlloyDB, RDS, Aurora, Azure, Neon or Supabase exposes the same settings through a flag, a parameter group or a dashboard toggle."
 ---
@@ -161,7 +161,7 @@ Here is the source form from the run on this page. Postgres ran in another conta
 
 <Figure src='/img/docs/integrations/postgres-to-bigquery/olake-source-postgres-cdc.webp' alt='OLake UI Edit source form for Postgres on OLake Go v1.1.0 with Enable CDC on, replication slot olake_slot, publication olake_pub, host host.docker.internal, database shop, user olake and SSL disabled' caption='The Postgres source in OLake UI: Enable CDC on, with the slot, publication and replication user from step 1.' width='760px' />
 
-**Set up source** runs the connection test and the CDC checks (`wal_level`, the slot, the publication) before anything is saved. When one fails, the dialog names the setting and its recommended value.
+**Create** runs the connection test and the CDC checks (`wal_level`, the replication privilege, the slot and the publication) before anything is saved. When one fails, the dialog names the setting and its recommended value.
 
 </I.Partial>
 
@@ -274,13 +274,15 @@ OLake Go maps Postgres types to Iceberg types, and BigQuery maps Iceberg types t
 | --- | --- | --- | --- |
 | `integer`, `serial` | `int` | `INT64` | |
 | `bigint`, `bigserial` | `long` | `INT64` | |
-| `numeric(p,s)`, `real`, `double precision` | `double` | `FLOAT64` | OLake Go stores decimals as doubles. The `orders.amount` sums on this page matched Postgres to the cent in every engine; round at query time when you need exact decimal arithmetic. |
+| `numeric(p,s)`, `real`, `double precision` | `double` | `FLOAT64` | On this page's test (OLake Go v1.1.0), decimals were stored as doubles; jobs created on v1.2.0 or later write exact `decimal(p,s)` (see the note below). The `orders.amount` sums on this page matched Postgres to the cent in every engine; round at query time when you need exact decimal arithmetic. |
 | `timestamptz`, `timestamp` | `timestamptz` (UTC) | `TIMESTAMP` | BigQuery shows the UTC instant; `timestamp` has no zone in Postgres and is read as UTC. |
 | `varchar`, `text`, `uuid`, `json`, `jsonb` | `string` | `STRING` | Parse JSON with `PARSE_JSON` or `JSON_VALUE` in BigQuery. |
 | `boolean` | `boolean` | `BOOL` | |
 | `bytea` | `binary` | `BYTES` | |
 
 Postgres types in the table come from the [Postgres connector reference](/docs/connectors/postgres/#data-type-mapping). The BigQuery side comes from the [BigQuery Iceberg data mapping](https://docs.cloud.google.com/bigquery/docs/iceberg-external-tables#data_mapping) and from the table schemas of this run. OLake Go adds `_cdc_lsn` on Postgres tables, the WAL position each change came from.
+
+<I.Partial id="sources/postgres/decimals" />
 
 ## Cost and maintenance
 
@@ -298,7 +300,7 @@ Postgres types in the table come from the [Postgres connector reference](/docs/c
 failed to test destination: failed to create or get table: rpc error: code = Internal desc = Failed to process request: Malformed request: X-Iceberg-Access-Delegation header must be present and contain `vended-credentials` when credential mode is `CREDENTIAL_MODE_VENDED_CREDENTIALS`.
 ```
 
-The catalog was created, or switched, with `--credential-mode=vended-credentials`, and OLake Go 1.1.0 does not send the header BigLake wants in that mode ([olake#1369](https://github.com/datazip-inc/olake/issues/1369)). Switch the catalog back with `gcloud beta biglake iceberg catalogs update <bucket> --credential-mode=end-user`, which is the default for a catalog OLake Go created itself. With the CLI, `"rest_access_delegation": "vended-credentials"` in `destination.json` makes the same test pass; the UI has no field for it yet.
+The catalog was created, or switched, with `--credential-mode=vended-credentials`, and OLake Go v1.2.2 and earlier do not send the header BigLake wants in that mode ([olake#1369](https://github.com/datazip-inc/olake-go/issues/1369)). Upgrade the connector to v1.2.3 or later, which always sends it. On an older connector, switch the catalog back with `gcloud beta biglake iceberg catalogs update <bucket> --credential-mode=end-user`, which is the default for a catalog OLake Go created itself. With the CLI, `"rest_access_delegation": "vended-credentials"` in `destination.json` makes the same test pass; the UI has no field for it yet.
 
 ### 2. BigQuery cannot find the dataset
 
