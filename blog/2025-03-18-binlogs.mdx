@@ -50,7 +50,7 @@ SHOW GLOBAL VARIABLES WHERE Variable_name IN ('log_bin', 'server_id', 'binlog_fo
 | server_id        | 1    |
 ```
 
-On Amazon RDS and Aurora the same values are set in a parameter group instead, as [shown below](#rds-aurora).
+On Amazon RDS and Aurora the same values are set in a parameter group instead, as in [Step 3](#rds-aurora).
 
 ## Default settings by version {/* #defaults */}
 
@@ -74,9 +74,11 @@ The lab started each version with no binary log options at all. These are the va
 
 "Does not exist" means `SELECT @@GLOBAL.` with that name returned `ERROR 1193 (HY000): Unknown system variable`.
 
-## Turn on binary logging {/* #log-bin */}
+## Step 1: Turn on binary logging {/* #log-bin */}
 
-### ERROR 1381: You are not using binary logging {/* #error-1381 */}
+Binary logging is off by default on MySQL 5.7, and on 8.0 and 8.4 when the server starts with `skip-log-bin`. A CDC tool that reads the binary log cannot start without it. The three cases below show how to tell that logging is off, why it cannot be turned on while the server runs, and the extra setting 5.7 needs.
+
+### 1.1 ERROR 1381: You are not using binary logging {/* #error-1381 */}
 
 With binary logging off, which is the 5.7 default and what `skip-log-bin` does on 8.0 and 8.4, the statements that list the log fail or return nothing. `SHOW BINARY LOGS` printed this on all three versions:
 
@@ -84,9 +86,9 @@ With binary logging off, which is the 5.7 default and what `skip-log-bin` does o
 ERROR 1381 (HY000): You are not using binary logging
 ```
 
-`SHOW BINARY LOG STATUS` on 8.4 and `SHOW MASTER STATUS` on 8.0 and 5.7 returned an empty result. Debezium reported the same condition in its own words, as the [CDC messages](#cdc-messages) table shows.
+`SHOW BINARY LOG STATUS` on 8.4 and `SHOW MASTER STATUS` on 8.0 and 5.7 returned an empty result. Debezium reported the same condition in its own words, as the table in [Step 5](#cdc-messages) shows.
 
-### log_bin needs a restart {/* #log-bin-restart */}
+### 1.2 ERROR 1238: log_bin needs a restart {/* #log-bin-restart */}
 
 `log_bin` cannot be changed on a running server:
 
@@ -96,7 +98,7 @@ ERROR 1238 (HY000): Variable 'log_bin' is a read only variable
 
 `SET GLOBAL log_bin = ON` returned it on all three versions, and so did `SET PERSIST log_bin = ON` on 8.0 and 8.4. Add `log-bin` to the `[mysqld]` section of the option file and restart. The lab's server then listed `mysql-bin.000001` in `SHOW BINARY LOGS`.
 
-### MySQL 5.7 also needs server-id {/* #server-id */}
+### 1.3 MySQL 5.7 also needs server-id {/* #server-id */}
 
 On 5.7.44, an option file with `log-bin` and no `server-id` stopped the server during start-up:
 
@@ -106,7 +108,9 @@ On 5.7.44, an option file with `log-bin` and no `server-id` stopped the server d
 
 MySQL 8.0.46 and 8.4.13 started with the same file and used `server_id` 1.
 
-## Set binlog_format and binlog_row_image {/* #set-row-format */}
+## Step 2: Set binlog_format and binlog_row_image {/* #set-row-format */}
+
+A CDC tool needs `binlog_format = ROW`, so that each change is logged as rows, and `binlog_row_image = FULL`, so that each row is logged whole. Debezium stops with an error without them, as [Step 5](#cdc-messages) shows.
 
 All three versions default to ROW and FULL, so these two lines in the option file only guard against a changed default. On 8.0.46 and 8.4.13 the `binlog_format` line made the server log this warning at every start, and 5.7.44 logged none:
 
@@ -116,13 +120,109 @@ All three versions default to ROW and FULL, so these two lines in the option fil
 
 Both variables can also be changed with `SET GLOBAL` while the server runs. The lab did that for the Debezium cases below, and used the option file everywhere else.
 
-### Reading from a replica: log_replica_updates {/* #log-replica-updates */}
+### 2.1 Reading from a replica: log_replica_updates {/* #log-replica-updates */}
 
 A replica wrote the changes it applied to its own binary log only when `log_replica_updates` was on (`log_slave_updates` on 5.7). On 8.0.46 and 8.4.13 it was on by default, and the replica's own log held the row it had applied. On 5.7.44 it was off by default and the replica's log did not hold the row; after a restart with `log-slave-updates = ON` in its option file, the replica's log held the next one.
 
 A reader connected to a 5.7 replica with the default setting therefore finds none of the replicated changes in that replica's log. AWS documents the same requirement for its Database Migration Service (DMS): "Set this parameter to `TRUE` if you are using a MySQL or MariaDB read-replica as a source" ([AWS DMS MySQL source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Nov 2026).
 
+### 2.2 One session can still write statements {/* #session-statement */}
+
+`binlog_format` is also a session variable, so one session can write statements into a log that a CDC tool expects to hold rows. In the lab, a session ran `SET SESSION binlog_format = 'STATEMENT'` and inserted row 21 while a Debezium connector was streaming. Debezium 3.7.1 and 1.9.7 both kept the task `RUNNING` and logged one warning, here from 3.7.1:
+
+```text
+WARN   MySQL||binlog  Received DML 'INSERT INTO inventory.customers VALUES (21, 'Statement Row', '5 Elm St', 41, NULL)' for processing, binlog probably contains events generated with statement or mixed based replication format   [io.debezium.connector.binlog.BinlogStreamingChangeEventSource]
+```
+
+Row 21 never reached the Kafka topic, while row 22, inserted after it in ROW format, did. The Debezium source does this at both tags: it logs the warning and returns ([3.7.1.Final](https://github.com/debezium/debezium/blob/v3.7.1.Final/debezium-connector-binlog/src/main/java/io/debezium/connector/binlog/BinlogStreamingChangeEventSource.java#L843), [1.9.7.Final](https://github.com/debezium/debezium/blob/v1.9.7.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/MySqlStreamingChangeEventSource.java#L562)). An alert on failed tasks does not fire, so search the connector log for `Received DML`.
+
+To prevent it, keep the privilege that changes the session format away from application users. The 8.4 manual says: "Setting the session value of this system variable is a restricted operation." In the lab, a user with only table privileges got:
+
+```text
+ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN privilege(s) for this operation
+```
+
+On 5.7.44 the message names only `SUPER`. To read a skipped row again, the Debezium documentation describes ad hoc snapshots: "You can re-run a snapshot for a table for which you previously captured a snapshot by initiating a so-called ad-hoc snapshot." ([Debezium MySQL connector](https://debezium.io/documentation/reference/3.7/connectors/mysql.html#debezium-mysql-ad-hoc-snapshots), checked Nov 2026). The lab did not run one.
+
+Flink CDC's FAQ lists the same message as a job error, `ConnectException: Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format`, and its answer is to check the format with `show variables like '%binlog_format%';` ([Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/), checked Nov 2026). Flink CDC was not run here.
+
+## Step 3: Amazon RDS and Aurora MySQL {/* #rds-aurora */}
+
+On Amazon RDS and Aurora, the binary log settings live in parameter groups, so this step replaces steps 1 and 2. The outputs here come from runs on 23 November 2026 with RDS for MySQL 8.4.13 and Aurora MySQL 3.14.0 ([service runs](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws)). Statements quoted from AWS were checked in November 2026.
+
+### 3.1 Amazon RDS for MySQL {/* #rds */}
+
+An RDS for MySQL 8.4.13 instance, created with automated backups on (1 day) and a default parameter group, had `log_bin` 1, `binlog_format` ROW, `binlog_row_image` FULL and `binlog_row_metadata` MINIMAL. Its files were named `mysql-bin-changelog.000001` and up, and `max_binlog_size` was 134217728.
+
+The default format depends on the parameter group family. In the run, `binlog_format` defaulted to MIXED in the `mysql5.7` and `mysql8.0` families, and was unset in `mysql8.4`, where the server's own default of ROW applied. AWS's page says "We recommend mixed unless you need a specific binlog format" ([Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
+
+A CDC tool needs ROW, so on RDS for MySQL 5.7 or 8.0 set `binlog_format` to ROW in a custom parameter group.
+
+AWS adds: "Because the `binlog_format` parameter is dynamic in RDS for MySQL, you don't need to reboot the DB instance for the changes to apply." That change was not run. The master user cannot make it in SQL, where `SET GLOBAL binlog_format = 'ROW'` and `SET GLOBAL binlog_row_metadata = 'FULL'` both returned:
+
+```text
+ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation
+```
+
+Binary logging follows the automated backups. A read replica created without a backup retention had `log_bin` 0 and answered `ERROR 1381 (HY000): You are not using binary logging`; after automated backups were turned on, which restarted it, `log_bin` was 1. AWS says to "Set the backup retention period to a positive nonzero value" to turn binary logging on, and the Debezium documentation says "If you run MySQL on Amazon RDS, you must enable automated backups for your database instance for binary logging to occur." (both checked Nov 2026).
+
+Retention on RDS is a separate setting, `binlog retention hours`, which was NULL by default. A stopped reader's file was gone about 9 minutes later, and the setting accepted 1 to 168 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
+
+### 3.2 Aurora MySQL: binlog_format OFF {/* #aurora */}
+
+A new Aurora MySQL 3.14.0 cluster wrote no binary log. Its cluster parameter group had `binlog_format = OFF`, `log_bin` was OFF and `SHOW BINARY LOGS` answered `ERROR 1381 (HY000): You are not using binary logging`, while `SELECT @@binlog_format` still returned ROW. On Aurora, check `log_bin`, not `binlog_format`.
+
+AWS explains the ROW: "Setting `binlog_format` to `OFF` in the DB cluster parameter group disables the `log_bin` session variable. This disables binary logging on the Aurora MySQL DB cluster, which in turn resets the `binlog_format` session variable to the default value of `ROW` in the database." ([Configuring Aurora MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
+
+To turn it on, set `binlog_format = ROW` in the cluster parameter group. It is a static parameter: the writer showed `applying`, then `pending-reboot` after 79 seconds, and the reboot took under a minute. Afterwards `log_bin` was ON and the files were named `mysql-bin-changelog.000001` and up.
+
+AWS adds that "In Aurora MySQL version 2.10 and higher, you must reboot all of the reader instances manually." The run had no reader instance. With `binlog retention hours` NULL, no file was removed in 68 minutes, and the setting accepted up to 2160 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
+
+## Step 4: Check that the reader supports MySQL 8.4 {/* #mysql-84 */}
+
+Skip this step on 5.7 and 8.0. On 8.4, check that every tool that reads the binary log supports it, because older readers send statements that 8.4 removed.
+
+MySQL 8.4 dropped replication statements that use the old terms, such as `SHOW MASTER STATUS`. The 8.4 manual says: "A number of SQL statements used in MySQL Replication which were deprecated in earlier versions of MySQL are no longer supported in MySQL 8.4. Attempting to use any of these statements now produces a syntax error." ([What Is New in MySQL 8.4](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/mysql-nutshell.html), checked Nov 2026). This is what the lab printed:
+
+| Statement or option | 8.4.13 | 8.0.46 | 5.7.44 |
+| --- | --- | --- | --- |
+| `SHOW MASTER STATUS` | `ERROR 1064` | works | works |
+| `SHOW BINARY LOG STATUS` | works | `ERROR 1064` | `ERROR 1064` |
+| `SHOW MASTER LOGS` | `ERROR 1064` | works | works |
+| `expire_logs_days` | `ERROR 1193` | 0 | 0 |
+| `mysqldump --master-data=2` | works, with a deprecation warning | works, with a deprecation warning | works |
+| `mysqldump --source-data=2` | works | works, and writes `CHANGE MASTER TO` | `unknown variable 'source-data=2'` |
+| `mysql_native_password` | DISABLED | ACTIVE | ACTIVE, and the default for new users |
+
+`ERROR 1064` is the syntax error, here `You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1`. On 8.4.13, `CREATE USER ... IDENTIFIED WITH mysql_native_password` failed with `ERROR 1524 (HY000): Plugin 'mysql_native_password' is not loaded`. The manual says the plugin "is no longer enabled by default" from 8.4.0 and names `--mysql-native-password=ON` to turn it back on.
+
+A reader that still sends `SHOW MASTER STATUS` fails on 8.4. Debezium 1.9.7 failed during its snapshot of 8.4.13:
+
+```text
+Caused by: java.sql.SQLSyntaxErrorException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1
+```
+
+Debezium 3.7.1 ran on 8.4.13. In the Debezium source, 2.7.3.Final still sends `SHOW MASTER STATUS` ([source](https://github.com/debezium/debezium/blob/v2.7.3.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L51)) and 3.0.0.Final has `SHOW BINARY LOG STATUS` ([source](https://github.com/debezium/debezium/blob/v3.0.0.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L27)), checked Nov 2026. Debezium 2.x and 3.0 were not run.
+
+## Step 5: What CDC tools print when a setting is wrong {/* #cdc-messages */}
+
+Each row is a message a CDC tool printed in the lab, with its cause and the step that fixes it.
+
+| # | Message | Printed by, in the lab | Cause | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | `The database server is not configured to use a ROW binlog_format, which is required for this connector to work properly. Change the database configuration to use a binlog_format=ROW and restart the connector.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` and `the MySQL configuration` | `binlog_format` was STATEMENT when the connector started | [Step 2](#set-row-format): ROW |
+| 2 | `The database server is not configured to use a FULL binlog_row_image, which is required for this connector to work properly.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` | `binlog_row_image` was MINIMAL, or NOBLOB on 1.9.7 | [Step 2](#set-row-format): FULL, and [row images](#binlog-row-image) |
+| 3 | `Cannot read the binlog filename and position via 'SHOW BINARY LOG STATUS'. Make sure your server is correctly configured` | Debezium 3.7.1, under `An exception occurred in the change event producer. This connector will be stopped.` | Binary logging was off | [Step 1](#log-bin): turn it on |
+| 4 | `Cannot read the binlog filename and position via 'SHOW MASTER STATUS'. Make sure your server is correctly configured` | Debezium 1.9.7 on MySQL 8.0.46 | Binary logging was off | [Step 1](#log-bin): turn it on |
+| 5 | `java.sql.SQLSyntaxErrorException: ... near 'MASTER STATUS' at line 1` | Debezium 1.9.7 on MySQL 8.4.13 | MySQL 8.4 removed the statement | [Step 4](#mysql-84): a reader that knows 8.4 |
+| 6 | `Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format` | Both versions, as a warning; the row was skipped | One session wrote in STATEMENT format | [Step 2.2](#session-statement): restrict the privilege |
+| 7 | No message: changes after the snapshot never arrive | Debezium 1.9.7 with compression on | Compressed transactions | [Compression](#compression) |
+
+AWS DMS lists its own requirements for a self-managed MySQL source: `binlog_format` set to ROW, `binlog_row_image` set to FULL, and "Set this parameter to `NONE` for DMS version 3.4.7 or prior." for `binlog_checksum` ([AWS DMS MySQL source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Nov 2026). DMS was not run for this page.
+
 ## Statement, row and mixed formats {/* #binlog-format */}
+
+The set-up ends with Step 5. The sections from here on explain what each setting writes and can be read in any order.
 
 `binlog_format` decides whether an event holds the SQL statement or the rows it changed. The lab ran the same statements in one session under each format and read the result back with `SHOW BINLOG EVENTS` and `mysqlbinlog -v`.
 
@@ -134,7 +234,7 @@ A reader connected to a 5.7 replica with the default setting therefore finds non
 
 The byte counts are the sizes of a file that held only that `UPDATE`.
 
-### What a row event holds {/* #row-event */}
+### 1. What a row event holds {/* #row-event */}
 
 With ROW and the default `binlog_row_image = FULL`, the log keeps the whole row before and after the change, not only the column that changed. This is `UPDATE inventory.customers SET age = 30 WHERE id = 5` as `mysqlbinlog --base64-output=DECODE-ROWS -v` printed it on 8.4.13, where `@1` to `@5` are the table's columns in order:
 
@@ -156,7 +256,7 @@ With ROW and the default `binlog_row_image = FULL`, the log keeps the whole row 
 
 An `INSERT` carries only the row after the change (`### SET`), and a `DELETE` only the row before it (`### WHERE`), as the [recovery example](#point-in-time-recovery) shows.
 
-### Statement format and unsafe statements {/* #statement */}
+### 2. Statement format and unsafe statements {/* #statement */}
 
 With STATEMENT, `UPDATE ... SET notes = UUID()` and `UPDATE ... SET notes = USER()` were written as statements, and `SHOW WARNINGS` returned note 1592 for each on 8.0.46 and 8.4.13:
 
@@ -166,15 +266,15 @@ Unsafe statement written to the binary log using statement format since BINLOG_F
 
 On 5.7.44 the note ends with `on the slave`. The note is only a warning: both updates ran and were logged as statements. A `DELETE` that matched no rows was also logged under STATEMENT and MIXED, while ROW logged nothing for it.
 
-### Mixed format {/* #mixed */}
+### 3. Mixed format {/* #mixed */}
 
 MIXED kept the plain `UPDATE` as a statement and switched to row events for the two updates that called `UUID()` and `USER()`. The MySQL manual lists the other cases that make it switch, among them `FOUND_ROWS()`, `ROW_COUNT()`, `LOAD_FILE()` and statements that refer to system variables ([Mixed Binary Logging Format](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log-mixed.html), checked Nov 2026).
 
-### binlog_format is deprecated {/* #binlog-format-deprecated */}
+### 4. binlog_format is deprecated {/* #binlog-format-deprecated */}
 
 On 8.0.46 and 8.4.13, every `SET` of `binlog_format` returned warning 1287, `'@@binlog_format' is deprecated and will be removed in a future release.`, and 5.7.44 returned none. The MySQL 8.4 manual explains the direction: "`binlog_format` is deprecated, and subject to removal in a future version of MySQL. This implies that support for logging formats other than row-based is also subject to removal in a future release. Thus, only row-based logging should be employed for any new MySQL Replication setups." ([Binary logging options](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-options-binary-log.html), checked Nov 2026). AWS dates the change: "With MySQL 8.0.34, MySQL deprecated the `binlog_format` parameter." ([Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
 
-### ERROR 1665 with READ COMMITTED {/* #error-1665 */}
+### 5. ERROR 1665 with READ COMMITTED {/* #error-1665 */}
 
 STATEMENT cannot log InnoDB changes made under READ COMMITTED. On all three versions, an `INSERT` in a session with `binlog_format = 'STATEMENT'` and `READ COMMITTED` failed:
 
@@ -183,26 +283,6 @@ ERROR 1665 (HY000): Cannot execute statement: impossible to write to binary log 
 ```
 
 The same `INSERT` worked with MIXED or ROW under READ COMMITTED, and with STATEMENT under REPEATABLE READ, the default. Setting `binlog_format = ROW` fixes it.
-
-### One session can still write statements {/* #session-statement */}
-
-`binlog_format` is also a session variable, so one session can write statements into a log that a CDC tool expects to hold rows. In the lab, a session ran `SET SESSION binlog_format = 'STATEMENT'` and inserted row 21 while a Debezium connector was streaming. Debezium 3.7.1 and 1.9.7 both kept the task `RUNNING` and logged one warning, here from 3.7.1:
-
-```text
-WARN   MySQL||binlog  Received DML 'INSERT INTO inventory.customers VALUES (21, 'Statement Row', '5 Elm St', 41, NULL)' for processing, binlog probably contains events generated with statement or mixed based replication format   [io.debezium.connector.binlog.BinlogStreamingChangeEventSource]
-```
-
-Row 21 never reached the Kafka topic, while row 22, inserted after it in ROW format, did. The Debezium source does this at both tags: it logs the warning and returns ([3.7.1.Final](https://github.com/debezium/debezium/blob/v3.7.1.Final/debezium-connector-binlog/src/main/java/io/debezium/connector/binlog/BinlogStreamingChangeEventSource.java#L843), [1.9.7.Final](https://github.com/debezium/debezium/blob/v1.9.7.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/MySqlStreamingChangeEventSource.java#L562)). An alert on failed tasks does not fire, so search the connector log for `Received DML`.
-
-To prevent it, keep the privilege that changes the session format away from application users. The 8.4 manual says: "Setting the session value of this system variable is a restricted operation." In the lab, a user with only table privileges got:
-
-```text
-ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN privilege(s) for this operation
-```
-
-On 5.7.44 the message names only `SUPER`. To read a skipped row again, the Debezium documentation describes ad hoc snapshots: "You can re-run a snapshot for a table for which you previously captured a snapshot by initiating a so-called ad-hoc snapshot." ([Debezium MySQL connector](https://debezium.io/documentation/reference/3.7/connectors/mysql.html#debezium-mysql-ad-hoc-snapshots), checked Nov 2026). The lab did not run one.
-
-Flink CDC's FAQ lists the same message as a job error, `ConnectException: Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format`, and its answer is to check the format with `show variables like '%binlog_format%';` ([Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/), checked Nov 2026). Flink CDC was not run here.
 
 ## Row images: FULL, MINIMAL and NOBLOB {/* #binlog-row-image */}
 
@@ -229,7 +309,7 @@ With NOBLOB, both events carried every column except `@5`, the `TEXT` column `no
 
 The `DELETE` matters for recovery. With MINIMAL the log kept only `@1=3`, so the deleted name and address cannot be read back from it.
 
-### What Debezium does with each row image {/* #debezium-row-image */}
+### 1. What Debezium does with each row image {/* #debezium-row-image */}
 
 | `binlog_row_image` | Debezium 1.9.7 on MySQL 8.0.46 | Debezium 3.7.1 on MySQL 8.4.13 |
 | --- | --- | --- |
@@ -241,7 +321,7 @@ The failure message names the values each version accepts. Debezium 1.9.7 ended 
 
 With NOBLOB on 3.7.1, an `UPDATE` of `age` on row 1 reached Kafka with `"notes": "__debezium_unavailable_value"` in both `before` and `after`, while the table still held `first customer`. A consumer of those events has to keep the stored value when it sees that placeholder. Debezium accepts NOBLOB from 3.7.0.Final, where the check appears in `BinlogConnectorConnection` ([source at 3.7.0.Final](https://github.com/debezium/debezium/blob/v3.7.0.Final/debezium-connector-binlog/src/main/java/io/debezium/connector/binlog/jdbc/BinlogConnectorConnection.java#L320); not at 3.6.0.Final), while the 3.7 documentation still says "The `binlog_row_image` must be set to `FULL` or `full`." (checked Nov 2026).
 
-### binlog_row_metadata {/* #binlog-row-metadata */}
+### 2. binlog_row_metadata {/* #binlog-row-metadata */}
 
 MySQL 8.0 and 8.4 can also write column names into the log. With the default `binlog_row_metadata = MINIMAL`, `mysqlbinlog --print-table-metadata` printed the column types without names, and with FULL it printed:
 
@@ -256,79 +336,9 @@ MySQL 8.0 and 8.4 can also write column names into the log. With the default `bi
 
 5.7.44 has no such variable (`ERROR 1193`). Both Debezium versions ran with the default of MINIMAL.
 
-## Amazon RDS and Aurora MySQL {/* #rds-aurora */}
-
-On Amazon RDS and Aurora, the binary log settings live in parameter groups. The outputs here come from runs on 23 November 2026 with RDS for MySQL 8.4.13 and Aurora MySQL 3.14.0 ([service runs](https://github.com/datazip-inc/olake-docs/tree/master/labs/runbooks/service-runs/aws)). Statements quoted from AWS were checked in November 2026.
-
-### Amazon RDS for MySQL {/* #rds */}
-
-An RDS for MySQL 8.4.13 instance, created with automated backups on (1 day) and a default parameter group, had `log_bin` 1, `binlog_format` ROW, `binlog_row_image` FULL and `binlog_row_metadata` MINIMAL. Its files were named `mysql-bin-changelog.000001` and up, and `max_binlog_size` was 134217728.
-
-The default format depends on the parameter group family. In the run, `binlog_format` defaulted to MIXED in the `mysql5.7` and `mysql8.0` families, and was unset in `mysql8.4`, where the server's own default of ROW applied. AWS's page says "We recommend mixed unless you need a specific binlog format" ([Configuring RDS for MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
-
-A CDC tool needs ROW, so on RDS for MySQL 5.7 or 8.0 set `binlog_format` to ROW in a custom parameter group.
-
-AWS adds: "Because the `binlog_format` parameter is dynamic in RDS for MySQL, you don't need to reboot the DB instance for the changes to apply." That change was not run. The master user cannot make it in SQL, where `SET GLOBAL binlog_format = 'ROW'` and `SET GLOBAL binlog_row_metadata = 'FULL'` both returned:
-
-```text
-ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation
-```
-
-Binary logging follows the automated backups. A read replica created without a backup retention had `log_bin` 0 and answered `ERROR 1381 (HY000): You are not using binary logging`; after automated backups were turned on, which restarted it, `log_bin` was 1. AWS says to "Set the backup retention period to a positive nonzero value" to turn binary logging on, and the Debezium documentation says "If you run MySQL on Amazon RDS, you must enable automated backups for your database instance for binary logging to occur." (both checked Nov 2026).
-
-Retention on RDS is a separate setting, `binlog retention hours`, which was NULL by default. A stopped reader's file was gone about 9 minutes later, and the setting accepted 1 to 168 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
-
-### Aurora MySQL: binlog_format OFF {/* #aurora */}
-
-A new Aurora MySQL 3.14.0 cluster wrote no binary log. Its cluster parameter group had `binlog_format = OFF`, `log_bin` was OFF and `SHOW BINARY LOGS` answered `ERROR 1381 (HY000): You are not using binary logging`, while `SELECT @@binlog_format` still returned ROW. On Aurora, check `log_bin`, not `binlog_format`.
-
-AWS explains the ROW: "Setting `binlog_format` to `OFF` in the DB cluster parameter group disables the `log_bin` session variable. This disables binary logging on the Aurora MySQL DB cluster, which in turn resets the `binlog_format` session variable to the default value of `ROW` in the database." ([Configuring Aurora MySQL binary logging](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_LogAccess.MySQL.BinaryFormat.html), checked Nov 2026).
-
-To turn it on, set `binlog_format = ROW` in the cluster parameter group. It is a static parameter: the writer showed `applying`, then `pending-reboot` after 79 seconds, and the reboot took under a minute. Afterwards `log_bin` was ON and the files were named `mysql-bin-changelog.000001` and up.
-
-AWS adds that "In Aurora MySQL version 2.10 and higher, you must reboot all of the reader instances manually." The run had no reader instance. With `binlog retention hours` NULL, no file was removed in 68 minutes, and the setting accepted up to 2160 hours ([retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#amazon-rds-and-aurora)).
-
-## MySQL 8.4 changes for binlog readers {/* #mysql-84 */}
-
-MySQL 8.4 dropped replication statements that use the old terms, such as `SHOW MASTER STATUS`. The 8.4 manual says: "A number of SQL statements used in MySQL Replication which were deprecated in earlier versions of MySQL are no longer supported in MySQL 8.4. Attempting to use any of these statements now produces a syntax error." ([What Is New in MySQL 8.4](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/mysql-nutshell.html), checked Nov 2026). This is what the lab printed:
-
-| Statement or option | 8.4.13 | 8.0.46 | 5.7.44 |
-| --- | --- | --- | --- |
-| `SHOW MASTER STATUS` | `ERROR 1064` | works | works |
-| `SHOW BINARY LOG STATUS` | works | `ERROR 1064` | `ERROR 1064` |
-| `SHOW MASTER LOGS` | `ERROR 1064` | works | works |
-| `expire_logs_days` | `ERROR 1193` | 0 | 0 |
-| `mysqldump --master-data=2` | works, with a deprecation warning | works, with a deprecation warning | works |
-| `mysqldump --source-data=2` | works | works, and writes `CHANGE MASTER TO` | `unknown variable 'source-data=2'` |
-| `mysql_native_password` | DISABLED | ACTIVE | ACTIVE, and the default for new users |
-
-`ERROR 1064` is the syntax error, here `You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1`. On 8.4.13, `CREATE USER ... IDENTIFIED WITH mysql_native_password` failed with `ERROR 1524 (HY000): Plugin 'mysql_native_password' is not loaded`. The manual says the plugin "is no longer enabled by default" from 8.4.0 and names `--mysql-native-password=ON` to turn it back on.
-
-A reader that still sends `SHOW MASTER STATUS` fails on 8.4. Debezium 1.9.7 failed during its snapshot of 8.4.13:
-
-```text
-Caused by: java.sql.SQLSyntaxErrorException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'MASTER STATUS' at line 1
-```
-
-Debezium 3.7.1 ran on 8.4.13. In the Debezium source, 2.7.3.Final still sends `SHOW MASTER STATUS` ([source](https://github.com/debezium/debezium/blob/v2.7.3.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L51)) and 3.0.0.Final has `SHOW BINARY LOG STATUS` ([source](https://github.com/debezium/debezium/blob/v3.0.0.Final/debezium-connector-mysql/src/main/java/io/debezium/connector/mysql/jdbc/MySqlConnection.java#L27)), checked Nov 2026. Debezium 2.x and 3.0 were not run.
-
-## What CDC tools print, and why {/* #cdc-messages */}
-
-| Message | Printed by, in the lab | Cause | Fix |
-| --- | --- | --- | --- |
-| `The database server is not configured to use a ROW binlog_format, which is required for this connector to work properly. Change the database configuration to use a binlog_format=ROW and restart the connector.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` and `the MySQL configuration` | `binlog_format` was STATEMENT when the connector started | [ROW](#set-row-format) |
-| `The database server is not configured to use a FULL binlog_row_image, which is required for this connector to work properly.` | Debezium 3.7.1. 1.9.7 says `The MySQL server` | `binlog_row_image` was MINIMAL, or NOBLOB on 1.9.7 | [FULL](#binlog-row-image) |
-| `Cannot read the binlog filename and position via 'SHOW BINARY LOG STATUS'. Make sure your server is correctly configured` | Debezium 3.7.1, under `An exception occurred in the change event producer. This connector will be stopped.` | Binary logging was off | [Turn it on](#log-bin) |
-| `Cannot read the binlog filename and position via 'SHOW MASTER STATUS'. Make sure your server is correctly configured` | Debezium 1.9.7 on MySQL 8.0.46 | Binary logging was off | [Turn it on](#log-bin) |
-| `java.sql.SQLSyntaxErrorException: ... near 'MASTER STATUS' at line 1` | Debezium 1.9.7 on MySQL 8.4.13 | MySQL 8.4 removed the statement | [A reader that knows 8.4](#mysql-84) |
-| `Received DML '...' for processing, binlog probably contains events generated with statement or mixed based replication format` | Both versions, as a warning; the row was skipped | One session wrote in STATEMENT format | [Restrict the privilege](#session-statement) |
-| No message: changes after the snapshot never arrive | Debezium 1.9.7 with compression on | Compressed transactions | [Compression](#compression) |
-
-AWS DMS lists its own requirements for a self-managed MySQL source: `binlog_format` set to ROW, `binlog_row_image` set to FULL, and "Set this parameter to `NONE` for DMS version 3.4.7 or prior." for `binlog_checksum` ([AWS DMS MySQL source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Nov 2026). DMS was not run for this page.
-
 ## How MySQL writes the binary log {/* #how-binlogs-work */}
 
-### At commit, not before the change {/* #at-commit */}
+### 1. At commit, not before the change {/* #at-commit */}
 
 MySQL does not write a change to the binary log before it applies it. The manual says: "Binary logging is done immediately after a statement or transaction completes but before any locks are released or any commit is done. This ensures that the log is logged in commit order." ([The Binary Log](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log.html), checked Nov 2026).
 
@@ -336,19 +346,19 @@ The lab showed it. While a transaction that had inserted a row was still open, t
 
 A schema change is written as a statement whatever the format. With ROW, `ALTER TABLE inventory.customers ADD COLUMN tier INT NULL` appeared as a `Query` event with that text.
 
-### The binlog cache and large transactions {/* #binlog-cache */}
+### 2. The binlog cache and large transactions {/* #binlog-cache */}
 
 Until the commit, a transaction's events wait in a per-session cache. The manual: "When a thread that handles the transaction starts, it allocates a buffer of binlog_cache_size to buffer statements. If a statement is bigger than this, the thread opens a temporary file to store the transaction." `binlog_cache_size` was 32768 on all three versions, and a transaction of three 1 MB rows raised `Binlog_cache_disk_use` from 1 to 2.
 
 A transaction is never split between files. With `max_binlog_size` lowered to 4096 bytes, those three rows still landed in one file of 3,000,702 bytes on 8.4.13. The manual: "A transaction is written in one chunk to the binary log, so it is never split between several binary logs. Therefore, if you have big transactions, you might see binary log files larger than `max_binlog_size`."
 
-### sync_binlog and the cost of logging {/* #sync-binlog */}
+### 3. sync_binlog and the cost of logging {/* #sync-binlog */}
 
 `sync_binlog` was 1 on all three versions. The manual describes 1 as "the safest setting but can have a negative impact on performance due to the increased number of disk writes", where "transactions that are missing from the binary log are only in a prepared state" after a crash and are rolled back. With 0 the operating system decides when to flush, and "it is possible that the server has committed transactions that have not been synchronized to the binary log."
 
 On the cost of logging at all, the manual says: "Running a server with binary logging enabled makes performance slightly slower. However, the benefits of the binary log in enabling you to set up replication and for restore operations generally outweigh this minor performance decrement." The lab did not measure it.
 
-### Files, rotation and readers {/* #rotation */}
+### 4. Files, rotation and readers {/* #rotation */}
 
 The server starts a new file at `FLUSH BINARY LOGS` and when the current file passes `max_binlog_size`. That size was 1073741824 bytes by default on all three versions, and the manual says "The minimum value is 4096 bytes." With 4096, twenty small inserts made the 8.4.13 server rotate each time a file reached 4,321 bytes.
 
