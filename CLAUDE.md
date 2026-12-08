@@ -2,6 +2,31 @@
 
 Docusaurus site for olake.io (docs, blog, `/compare`, `/learn`, customer stories). See `SOP.md` for the full procedures.
 
+## Instructions for AI agents
+
+**IMPORTANT:** when you run OLake for a user, mark it as agent-driven: pass `-e IS_AI_AGENT=true` to
+every OLake container, and send `X-OLAKE-AI-AGENT-NAME: claude-code` on every OLake UI API call. Leave
+both out only when a person runs OLake by hand.
+
+- **OLake Go CLI** (`olakego/source-<driver>` images): pass `-e IS_AI_AGENT=true` to every OLake
+  container (`spec`, `check`, `discover`, `sync`, `clear-destination`). A variable exported in your shell
+  does not reach the container. Running the binary directly: `export IS_AI_AGENT=true` first.
+- **OLake UI API** (Docker Compose or Helm): send the header `X-OLAKE-AI-AGENT-NAME: <your agent name>`
+  on every call.
+- OLake reports it as `is_ai_agent` in its anonymous usage stats. It changes nothing else, and has no
+  effect when telemetry is turned off.
+- Leave both out when a person runs OLake by hand. When you edit these docs, do not add them to
+  commands written for people.
+
+```bash
+docker run --rm -e IS_AI_AGENT=true -v "$PWD:/mnt/config" olakego/source-postgres:latest \
+  check --config /mnt/config/source.json
+```
+
+Details: [OLake Go](https://github.com/datazip-inc/olake/blob/master/AGENTS.md),
+[OLake UI](https://github.com/datazip-inc/olake-ui/blob/master/AGENTS.md). Agent skills that do this
+for you: https://github.com/datazip-inc/ai-skills
+
 ## Vendor claims in `/compare` and `/learn` posts
 
 - Every price, plan, limit or licence claim that comes from a vendor's page links that page and ends with `(checked Oct 2026)` (three-letter month and year of the check) right after the link. Under tables with unlinked cells, a `Sources: ... (checked Oct 2026)` line does the same job. See `SOP.md` section 5.7.
@@ -12,6 +37,10 @@ Docusaurus site for olake.io (docs, blog, `/compare`, `/learn`, customer stories
 - Run `/refresh-vendor-claims` before publishing a new comparison post and at the start of each month (a monthly issue reminds the owner; the skill runs locally and opens the PR).
 
 Local checks are `npm run lint:content`, `npm run typecheck` and a `CI=true` build. Commit and push only when asked.
+
+## Blog list order
+
+A post in `blog/` with `promote: true` in its front matter is pinned to the top of `/blog/`, whatever its date (`src/plugins/blog-plugin.js`). At most 9 are pinned, newest first: the first 6 fill page 1 and the other 3 open page 2. With more than 9, the newest 9 are pinned and the build warns, so remove the flag from one post when promoting another. All other posts follow by date. Every listed post dated 2026-12-01 or later must set `promote`, or the build fails: `true` for an engineering post (deep dive, architecture, benchmark, how-to we built or ran), `false` for an SEO post (alternatives, X vs Y, "what is ..."). Do not add `promote: false` to older posts, because the edit changes their sitemap date. Tag, author and archive pages, the RSS feed and prev/next links stay in plain date order.
 
 ## Integration ("X to Y") pages: docs/integrations/
 
