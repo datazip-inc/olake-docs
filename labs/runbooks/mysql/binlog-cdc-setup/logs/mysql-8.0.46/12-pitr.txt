@@ -1,0 +1,143 @@
+# ./run.sh pitr    MySQL 8.0.46    2026-11-29T11:51:51Z
+
+## 1. a backup of the shop database with its binary log position (--source-data=2, --flush-logs)
+  -- CHANGE MASTER TO MASTER_LOG_FILE='mysql-bin.000036', MASTER_LOG_POS=157;
+
+## 2. after the backup: three new orders, the mistake, two more orders
+--------------
+INSERT INTO shop.orders (item, qty) VALUES ('glue', 6), ('tack', 7), ('file', 8)
+--------------
+
+--------------
+DELETE FROM shop.orders WHERE qty > 0
+--------------
+
+--------------
+INSERT INTO shop.orders (item, qty) VALUES ('clamp', 9), ('ruler', 10)
+--------------
+
+--------------
+SELECT * FROM shop.orders
+--------------
+
++----+-------+-----+
+| id | item  | qty |
++----+-------+-----+
+|  9 | clamp |   9 |
+| 10 | ruler |  10 |
++----+-------+-----+
+
+## 3. find the DELETE in mysql-bin.000036
+  Pos      Event_type           End_pos  Info
+  4        Format_desc          126      Server ver: 8.0.46, Binlog ver: 4
+  126      Previous_gtids       157      
+  157      Anonymous_Gtid       236      SET @@SESSION.GTID_NEXT= 'ANONYMOUS'
+  236      Query                307      BEGIN
+  307      Table_map            368      table_id: 122 (shop.orders)
+  368      Write_rows           445      table_id: 122 flags: STMT_END_F
+  445      Xid                  476      COMMIT /* xid=622 */
+  476      Anonymous_Gtid       555      SET @@SESSION.GTID_NEXT= 'ANONYMOUS'
+  555      Query                626      BEGIN
+  626      Table_map            687      table_id: 122 (shop.orders)
+  687      Delete_rows          831      table_id: 122 flags: STMT_END_F
+  831      Xid                  862      COMMIT /* xid=623 */
+  862      Anonymous_Gtid       941      SET @@SESSION.GTID_NEXT= 'ANONYMOUS'
+  941      Query                1012     BEGIN
+  1012     Table_map            1073     table_id: 122 (shop.orders)
+  1073     Write_rows           1138     table_id: 122 flags: STMT_END_F
+  1138     Xid                  1169     COMMIT /* xid=624 */
+  1169     Rotate               1216     mysql-bin.000037;pos=4
+  the DELETE transaction starts at 476 and ends at 862
+
+## 4. what the binary log holds about the deleted rows
+  -- Anonymous_GTID
+  -- Query
+  BEGIN
+  -- Table_map: `shop`.`orders` mapped to number 122
+  -- Delete_rows: table id 122 flags: STMT_END_F
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=1
+  ###   @2='pen'
+  ###   @3=1
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=2
+  ###   @2='ink'
+  ###   @3=2
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=3
+  ###   @2='pad'
+  ###   @3=3
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=4
+  ###   @2='clip'
+  ###   @3=4
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=5
+  ###   @2='tape'
+  ###   @3=5
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=6
+  ###   @2='glue'
+  ###   @3=6
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=7
+  ###   @2='tack'
+  ###   @3=7
+  ### DELETE FROM `shop`.`orders`
+  ### WHERE
+  ###   @1=8
+  ###   @2='file'
+  ###   @3=8
+  -- Xid = 623
+  COMMIT/*!*/;
+
+## the time and the server ID of each event in that transaction, from the event headers
+  #261129 11:51:52 server id 1  end_log_pos 126 CRC32 0x026b2f9f 	Start: binlog v 4, server v 8.0.46 created 261129 11:51:52
+  #261129 11:51:52 server id 1  end_log_pos 555 CRC32 0x8e4f7c2c 	Anonymous_GTID	last_committed=1	sequence_number=2	rbr_only=yes	original_comm
+  #261129 11:51:52 server id 1  end_log_pos 626 CRC32 0x98a73873 	Query	thread_id=176	exec_time=0	error_code=0
+  #261129 11:51:52 server id 1  end_log_pos 687 CRC32 0x88ff8e19 	Table_map: `shop`.`orders` mapped to number 122
+  #261129 11:51:52 server id 1  end_log_pos 831 CRC32 0x4d784e26 	Delete_rows: table id 122 flags: STMT_END_F
+  #261129 11:51:52 server id 1  end_log_pos 862 CRC32 0x73712af9 	Xid = 623
+
+## 5. restore: drop the database, load the backup, replay from 157 to 476, then from 862 to the end of mysql-bin.000036
+--------------
+DROP DATABASE shop
+--------------
+
+--------------
+SELECT COUNT(*) AS rows_in_backup FROM shop.orders
+--------------
+
++----------------+
+| rows_in_backup |
++----------------+
+|              5 |
++----------------+
+--------------
+SELECT * FROM shop.orders
+--------------
+
++----+-------+-----+
+| id | item  | qty |
++----+-------+-----+
+|  1 | pen   |   1 |
+|  2 | ink   |   2 |
+|  3 | pad   |   3 |
+|  4 | clip  |   4 |
+|  5 | tape  |   5 |
+|  6 | glue  |   6 |
+|  7 | tack  |   7 |
+|  8 | file  |   8 |
+|  9 | clamp |   9 |
+| 10 | ruler |  10 |
++----+-------+-----+
+
+## 6. there is no undo in the file itself: mysqlbinlog --flashback
+  mysqlbinlog: [ERROR] unknown option '--flashback'.

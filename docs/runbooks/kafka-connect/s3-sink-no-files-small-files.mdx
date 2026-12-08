@@ -1,0 +1,386 @@
+---
+title: "S3 sink connector writes no files, or too many small ones"
+description: "Why the Kafka Connect S3 sink leaves the bucket empty or fills it with tiny objects, and the flush.size and rotation settings that fixed each in our runs."
+sidebar_label: "S3 sink: no files or small files"
+unlisted: true
+keywords:
+  - s3 sink connector
+  - kafka connect s3 sink not writing files
+  - kafka connect s3 sink small files
+  - flush.size
+  - rotate.interval.ms
+  - rotate.schedule.interval.ms
+  - timezone configuration must be set when using rotate.schedule.interval.ms
+  - "partitioner is not an instance of 'io.confluent.connect.storage.partitioner.TimeBasedPartitioner'. This property is ignored."
+  - TimeBasedPartitioner timestamp.extractor
+  - rotate.file.on.partition.change
+  - behavior.on.null.values
+  - Null valued records are not writeable with current behavior.on.null.values
+  - Value writer not configured for SinkRecord
+  - Unable to load credentials from any of the providers in the chain
+  - Unable to load AWS credentials from any provider in the chain
+  - Non-existent S3 bucket
+runbook:
+  family: kafka-connect
+  author: nayan
+  reproduced:
+    date: "2026-11-28"
+    versions:
+      - "the Confluent S3 sink connector 12.1.16 on Kafka Connect 4.3.1 (Java 25.0.5)"
+      - "the same connector on Kafka Connect 3.2.0 (Java 11.0.17), both writing to MinIO RELEASE.2025-04-03T14-56-28Z"
+    lab: labs/runbooks/kafka-connect/s3-sink-no-files-small-files
+    summary: "S3 sinks on MinIO were created with one setting changed at a time, and the objects in the bucket were counted each time. Records waited in an open file below flush.size and with rotate.interval.ms until rotate.schedule.interval.ms with timezone closed it, and a null value, missing credentials, a missing bucket and Parquet without a schema failed the task before its first upload. flush.size=3, a 10-second schedule on 6 partitions and records from two alternating hours wrote 333, 41 or 42, and 199 small objects; the larger settings cut each to between 2 and 12."
+---
+
+import * as R from '@site/src/components/runbooks';
+
+The Amazon S3 Sink connector for Kafka Connect, from Confluent, uploads an object only when it closes a file, and it closes a file when `flush.size` records are in it or when a rotation interval says so. Until then the records wait in the task's memory: the bucket stays empty and the sink's consumer group has no committed offset. Set `flush.size` to the number of records you want in one object and `rotate.schedule.interval.ms`, with `timezone`, to how often a file must close when few records arrive; values that are too low for the traffic are what fill a bucket with small objects.
+
+<R.Byline />
+
+<R.Disclosure />
+
+**The short answer.** Look at the task state and at the sink's consumer group, `connect-<connector name>`:
+
+- **Task `RUNNING`, no committed offset, no objects:** the records are in a file that has not closed. Add `rotate.schedule.interval.ms` and `timezone`, or lower `flush.size`. See [Issue 1](#issue-1-no-objects-while-the-task-is-running).
+- **Task `FAILED`:** the last `Caused by:` line of the trace names the reason. In our runs it was a record with a null value, an object path with the word `tombstone` in it, missing credentials, a missing bucket or Parquet without a schema. See [Issue 2](#issue-2-no-objects-because-the-task-failed).
+- **Many objects with a few records each:** `flush.size` or the rotation interval is low for the traffic, or a time-based partitioner closes a file at every change of path. See [Issue 3](#issue-3-too-many-small-objects).
+
+<TLDR title='Key takeaways'>
+
+- 100 records with `flush.size=1000` stayed out of the bucket for more than 5 minutes while the task reported `RUNNING`, on **Kafka Connect 3.2.0** and on **Kafka Connect 4.3.1**. `rotate.interval.ms` did not close the file either: with the default partitioner it is ignored, and on record time it waited for the next record.
+- `rotate.schedule.interval.ms=30000` with `timezone=UTC` closed the file without a new record: the 1000 records of the topic arrived in one object 20 seconds after the change, on both versions.
+- `flush.size=3`, the value in the example configuration that ships with the connector, wrote 333 objects for 1000 records. With `flush.size=500` and a 30-second schedule the same records arrived in 2 objects.
+
+</TLDR>
+
+## What you see
+
+**No objects.** The connector and its task are `RUNNING`, and nothing appears under the sink's prefix in the bucket. The consumer group of the sink has no committed offset, shown as `-`:
+
+```text
+GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG
+connect-s3-no-flush orders 0 - 100 -
+```
+
+Connector 12.1.16 logs a `DIAGNOSTIC` line for each topic partition every 5 minutes. In the run, the second one named the 100 records that were waiting:
+
+```text
+INFO   ||  DIAGNOSTIC: Connector has 100 total buffered records for orders-0 (flush size limit: 1000, partitioner max open files limit: -1), time-based rotation: DISABLED, scheduled rotation: DISABLED, active partitions: 1   [io.confluent.connect.s3.TopicPartitionWriter]
+```
+
+Or the task is `FAILED`, and the bucket is empty because the task stopped before its first upload. Issue 2 has the messages.
+
+**Too many objects.** Each object holds a few records. With `flush.size=3`, the lab counted the objects under the sink's prefix and the lines in each:
+
+```text
+  objects under lab-bucket/s3-small/: 333
+  records in them: 999; per object: min 3, max 3, average 3.0
+    s3-small/orders/partition=0/orders+0+0000000000.json  (3 records, 99 bytes)
+    s3-small/orders/partition=0/orders+0+0000000003.json  (3 records, 99 bytes)
+    s3-small/orders/partition=0/orders+0+0000000006.json  (3 records, 99 bytes)
+    s3-small/orders/partition=0/orders+0+0000000996.json  (3 records, 111 bytes)
+```
+
+The object name holds the topic, the Kafka partition and the offset of the first record in it: `orders+0+0000000996.json` starts at offset 996 of partition 0.
+
+## How the S3 sink decides when to write an object
+
+The sink writes the records of each topic partition into an open file, one file per path that the partitioner computes, and uploads the file when it closes it. Three settings close a file, on a count or on a clock. The reasons in the last column are the `ROTATION TRIGGERED` lines that connector 12.1.16 logged in the runs.
+
+| Setting | Clock | Closes the file when | Logged as |
+| --- | --- | --- | --- |
+| `flush.size` (required, no default) | Records | The file holds this many records | `Flush size limit reached` |
+| `rotate.interval.ms` (default `-1`, off) | Record time, from the `timestamp.extractor` of a `TimeBasedPartitioner` | A record arrives whose time is this far past the first record of the file, or whose path is a different one | `Periodic time interval rotation`, `Partition change rotation` |
+| `rotate.schedule.interval.ms` (default `-1`, off), with `timezone` | Wall clock | The scheduled time has passed, whether or not new records arrived | `Scheduled time rotation` |
+
+A file that meets none of these conditions stays open. The [Confluent documentation](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#s3-object-uploads) says so for `rotate.interval.ms`: "if the connector has no more records to process, the connector may keep the file open until the connector can process another record (this can be a long time)."
+
+The sink commits the offset of a topic partition only up to the last record in an uploaded object. That is why the consumer group shows `-` until the first upload. With `flush.size=3` and 1000 records the group stood at offset 999 with a lag of 1: the last record was still in an open file.
+
+:::note[Versions on this page]
+The runs used the Confluent S3 sink connector 12.1.16 from Confluent Hub, under the Confluent Community License, on **Kafka Connect 4.3.1** and **Kafka Connect 3.2.0**. The workers are the Debezium Connect images `3.7.1.Final` (Java 25.0.5) and `1.9.7.Final` (Java 11.0.17), with a Kafka 4.3.1 broker. Unless a section says otherwise, both versions gave the same result.
+
+MinIO RELEASE.2025-04-03T14-56-28Z stood in for Amazon S3, so what the page says about Amazon S3 itself comes from the Amazon Web Services (AWS) and Confluent documentation. Records are JSON without a schema, written with `JsonFormat`, and the worker flushed offsets every 10 seconds. OLake is not affiliated with Confluent.
+:::
+
+## Confirm the diagnosis
+
+**1. Read the state and the trace.** A failed task, or a failed connector, carries the cause in its `trace` field:
+
+```bash
+curl -s localhost:8083/connectors/s3-no-flush/status | jq -r '.connector.state, .tasks[].state, (.connector.trace // empty), (.tasks[].trace // empty)' | grep -vE '^[[:space:]]+(at |\.\.\. )'
+```
+
+If the task is `FAILED`, go to [Issue 2](#issue-2-no-objects-because-the-task-failed). If `PUT /connectors/<name>/config` answers `Failed to find any class that implements Connector`, the plug-in is not installed: see [that runbook](/docs/runbooks/kafka-connect/connector-class-not-found/).
+
+**2. See whether the sink has committed anything.** The consumer group of a sink connector is named `connect-<connector name>`:
+
+```bash
+kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group connect-s3-no-flush
+```
+
+In the runs, `CURRENT-OFFSET` stayed at `-` until the first object was uploaded, then moved to the offset after the last record in it. A `CURRENT-OFFSET` that moves in small steps points to Issue 3; count the objects in the next step.
+
+**3. Count the objects under the sink's prefix.** The sink writes under `<topics.dir>/<topic>/` in `s3.bucket.name`, and `topics.dir` defaults to `topics`. The lab used the MinIO client:
+
+```bash
+mc ls --recursive lab/lab-bucket/s3-small/ | wc -l
+```
+
+Against Amazon S3, `aws s3 ls s3://<bucket>/topics/<topic>/ --recursive | wc -l` lists the same keys. The lab did not run the AWS command line interface (CLI).
+
+**4. Read why the files closed (connector 12.x).** Connector 12.1.16 logs a `ROTATION TRIGGERED` line with the reason each time it closes a file, a `FILES COMMITTED` line when it uploads, and the warnings in Issue 1:
+
+```bash
+docker logs <worker> 2>&1 | grep -E 'ROTATION TRIGGERED|FILES COMMITTED|DIAGNOSTIC|This property is ignored'
+```
+
+The `ROTATION TRIGGERED`, `FILES COMMITTED` and `DIAGNOSTIC` lines are in the source at the 12.0.0, 11.0.23 and 10.6.22 tags, and not at 11.0.0 or 10.6.0, so an older connector may not print them. Steps 1 to 3 do not depend on the connector version.
+
+## Issue 1: No objects while the task is RUNNING
+
+### Fewer records than flush.size
+
+`flush.size` is a record count per file, and it has no default. With `flush.size=1000` the sink read the 100 records of the topic and wrote nothing for the 60 seconds of the first check, nor for the 5 minutes until the next `DIAGNOSTIC` line. After 900 more records it uploaded one object with all 1000:
+
+```text
+INFO   ||  ROTATION TRIGGERED: Flush size limit reached for topic-partition orders-0, records processed: 1000 (limit: 1000)   [io.confluent.connect.s3.TopicPartitionWriter]
+INFO   ||  FILES COMMITTED: Topic-partition orders-0, files: 1, target commit offset: 1000, records per file: partition=0:1000 records   [io.confluent.connect.s3.TopicPartitionWriter]
+```
+
+### rotate.interval.ms with the default partitioner is ignored
+
+`rotate.interval.ms` works only with a `TimeBasedPartitioner`. With the default partitioner, `flush.size=5000` and `rotate.interval.ms=10000`, the sink read the 1000 records and wrote no object in 60 seconds. It logged why when the task started:
+
+```text
+WARN   ||  Property 'rotate.interval.ms' is set to '10000ms' but partitioner is not an instance of 'io.confluent.connect.storage.partitioner.TimeBasedPartitioner'. This property is ignored.   [io.confluent.connect.s3.TopicPartitionWriter]
+```
+
+The `DIAGNOSTIC` line of the same task still said `time-based rotation: ENABLED`.
+
+### rotate.interval.ms waits for the next record
+
+With a `TimeBasedPartitioner`, `timestamp.extractor=Record`, `rotate.interval.ms=10000` and `flush.size=1000`, a burst of 100 records stayed in the open file for the 60 seconds that followed. One more record closed it, here on 4.3.1 (3.2.0 logged `time elapsed: 62951ms`):
+
+```text
+INFO   ||  ROTATION TRIGGERED: Periodic time interval rotation for topic-partition burst-0, time elapsed: 63070ms (limit: 10000ms), records in file: 100   [io.confluent.connect.s3.TopicPartitionWriter]
+```
+
+The object held the 100 records. The new record went into the next file, and the group stood at offset 100 of 101.
+
+The interval is measured between record timestamps and checked when a record arrives, so a topic that goes quiet keeps its last file open. [Issue 144](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/144) reported this in February 2018 and was closed in September 2018.
+
+### Fix: close files on a schedule
+
+`rotate.schedule.interval.ms` closes the open files on the wall clock, with or without new records. It needs `timezone`. Without it, `PUT /connectors/s3-schedule/config` still answered HTTP 201, and then the connector itself failed on both versions, with no task:
+
+```text
+org.apache.kafka.common.config.ConfigException: timezone configuration must be set when using rotate.schedule.interval.ms
+```
+
+With `rotate.schedule.interval.ms=30000`, `timezone=UTC` and `flush.size=5000`, the 1000 records of the topic arrived in one object 20 seconds after the change, and the group moved to offset 1000 with no lag. In the 60 seconds after that, with no new records, the sink wrote no further object.
+
+```json
+{
+  "flush.size": "5000",
+  "rotate.schedule.interval.ms": "30000",
+  "timezone": "UTC"
+}
+```
+
+The plug-in's own description of the setting says "Time of commit will be adjusted to 00:00 of selected timezone." When no records arrive, the [Confluent documentation](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#s3-object-uploads) says that "Connect will still call the connector at least every offset.flush.interval.ms", a worker setting that [defaults to 60 seconds](https://kafka.apache.org/43/configuration/kafka-connect-configs/#connectconfigs_offset.flush.interval.ms), and that the connector checks the schedule at those calls. The same documentation warns under [exactly-once delivery](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#exactly-once-delivery-on-top-of-eventual-consistency) that "setting rotate.schedule.interval.ms is nondeterministic and will invalidate exactly-once guarantees".
+
+A lower `flush.size` also writes sooner, at the cost of more objects. Issue 3 shows how far that goes.
+
+## Issue 2: No objects because the task failed
+
+The worker log has the wrapper line `Task threw an uncaught and unrecoverable exception. Task is being killed and will not recover until manually restarted`, and the cause is under it. When the sink cannot write a record, the trace begins with `Exiting WorkerSinkTask due to unrecoverable exception.`, a failure inside the sink's own code; when the task cannot start, the cause comes first. The [task failure runbook](/docs/runbooks/kafka-connect/task-failed-will-not-recover/#issue-2-a-record-the-sink-itself-rejects) shows the same wrapper with another sink, and the restart calls.
+
+### A record with a null value
+
+A record with a null value, which Kafka calls a tombstone, killed the task at its first batch:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Exiting WorkerSinkTask due to unrecoverable exception.
+Caused by: org.apache.kafka.connect.errors.ConnectException: Null valued records are not writeable with current behavior.on.null.values 'settings.
+```
+
+The topic held 3 records, the null record at offset 3, and 3 more. With `flush.size=3` the sink wrote no object at all, not even the one for the 3 records before the null record. With `errors.tolerance=all` and a dead letter queue on the same connector the task failed again with the same message, and the queue stayed empty, as for the sink-side failure on the [task failure runbook](/docs/runbooks/kafka-connect/task-failed-will-not-recover/#issue-2-a-record-the-sink-itself-rejects).
+
+**Fix: set `behavior.on.null.values=ignore`.** Its default is `fail`. With `ignore` on the same connector the task restarted by itself on both versions, wrote 2 objects of 3 records each, `deletes+0+0000000000.json` and `deletes+0+0000000004.json`, and the group reached offset 7.
+
+With `errors.tolerance=all` and a dead letter queue as well, the null record went to the queue:
+
+```text
+header __connect.errors.offset:3
+header __connect.errors.stage:TASK_PUT
+header __connect.errors.exception.class.name:org.apache.kafka.connect.errors.DataException
+header __connect.errors.exception.message:Skipping null value record.
+```
+
+The plug-in documents a third value, `write`, which writes null records under the path set by `tombstone.encoded.partition` and needs the record keys to be stored. The lab did not run it.
+
+Change data capture (CDC) topics have such records. The [Debezium MySQL connector documentation](https://debezium.io/documentation/reference/3.7/connectors/mysql.html#mysql-property-tombstones-on-delete), for example, describes `tombstones.on.delete`, default `true`, as "Specifies whether a delete event is followed by a tombstone event." The lab wrote its null record by hand and did not run Debezium.
+
+### Value writer not configured for SinkRecord
+
+The same `behavior.on.null.values=ignore` failed in a connector whose objects would have gone under `s3-tombstone/`. The task failed on the first record, at offset 0, which is not a null record:
+
+```text
+Caused by: org.apache.kafka.connect.errors.ConnectException: Value writer not configured for SinkRecord: SinkRecord{kafkaOffset=0, topic='deletes', kafkaPartition=0} . fileName: s3-tombstone/deletes/partition=0/deletes+0+0000000000.json, tombstonePartition: tombstone
+```
+
+In the 12.1.16 source, the writer leaves out the value writer for any file whose name contains the value of `tombstone.encoded.partition`, which defaults to `tombstone` ([`KeyValueHeaderRecordWriterProvider.java`](https://github.com/confluentinc/kafka-connect-storage-cloud/blob/v12.1.16/kafka-connect-s3/src/main/java/io/confluent/connect/s3/format/KeyValueHeaderRecordWriterProvider.java#L78-L79)). The lab ran the case of a `topics.dir` with the word in it; by the same check, a topic name with the word in it fails too.
+
+**Fix: set `tombstone.encoded.partition` to a value that is not in any path**, or rename the path. With `tombstone.encoded.partition=null-values` the same connector wrote 2 objects of 3 records each.
+
+### No AWS credentials
+
+The worker had no `AWS_*` variables and the connector had no `aws.access.key.id`. The task failed at start:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: software.amazon.awssdk.core.exception.SdkClientException: Unable to load credentials from any of the providers in the chain AwsCredentialsProviderChain(credentialsProviders=[SystemPropertyCredentialsProvider(), EnvironmentVariableCredentialsProvider(), WebIdentityTokenCredentialsProvider(), ProfileCredentialsProvider(profileName=default, profileFile=ProfileFile(sections=[])), ContainerCredentialsProvider(), InstanceProfileCredentialsProvider()]) : [SystemPropertyCredentialsProvider(): Unable to load credentials from system settings. Access key must be specified either via environment variable (AWS_ACCESS_KEY_ID) or system property (aws.accessKeyId)., ...
+```
+
+The message names each provider the default chain tried, then gives each one's reason. **Fix:** with `aws.access.key.id` and `aws.secret.access.key` in the connector configuration, the task ran and wrote 10 objects of 100 records. The other sources in that chain, such as environment variables on every worker or an instance profile, were not run; the [Confluent documentation](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#credentials-provider-chain) describes them.
+
+Connector 10.x and older use the AWS software development kit (SDK) for Java 1.x. The [Confluent documentation](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#upgrading-to-version-11-x) says that "Starting with version 11.x, the Amazon S3 Sink connector uses the AWS SDK v2". The 1.x SDK words the same failure `Unable to load AWS credentials from any provider in the chain` ([its source](https://github.com/aws/aws-sdk-java/blob/1.12.797/aws-java-sdk-core/src/main/java/com/amazonaws/auth/AWSCredentialsProviderChain.java#L142)); the lab did not run a 10.x connector.
+
+### The bucket does not exist
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Non-existent S3 bucket: no-such-bucket
+```
+
+**Fix:** create the bucket or correct `s3.bucket.name`, then restart the task. After `mc mb` and `POST /connectors/s3-bucket/tasks/0/restart` the task ran and wrote 10 objects of 100 records.
+
+### Parquet without a schema
+
+`format.class=io.confluent.connect.s3.format.parquet.ParquetFormat` needs records with a schema. On JSON records without one, read with `value.converter.schemas.enable=false`, the task failed on its first batch and wrote no object. Only the newer worker said what was null:
+
+<Tabs groupId="kafka-connect-version">
+<TabItem value="3.2.0" label="Kafka Connect 3.2.0" default>
+
+On Java 11.0.17 the exception has no message, and the log line ends in `Error: null`:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Exiting WorkerSinkTask due to unrecoverable exception.
+Caused by: java.lang.NullPointerException
+```
+
+</TabItem>
+<TabItem value="4.3.1" label="Kafka Connect 4.3.1">
+
+On Java 25.0.5 the exception names the missing schema:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Exiting WorkerSinkTask due to unrecoverable exception.
+Caused by: java.lang.NullPointerException: Cannot invoke "org.apache.kafka.connect.data.Schema.type()" because "schema" is null
+```
+
+</TabItem>
+</Tabs>
+
+**Fix: give the records a schema.** With the JSON converter and `value.converter.schemas.enable=true`, on records in its `schema` and `payload` envelope, the sink wrote 3 objects of about 1.75 KB each, named `orders-with-schema+0+0000000000.snappy.parquet` and so on, for 300 records. Avro or Protobuf records with a schema registry are another way; the lab did not run them.
+
+Not run here: Confluent lists transformations that rename the topic, such as `RegexRouter`, under the connector's [limitations](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#limitations). [Issue 221](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/221), open since December 2018, reports a `NullPointerException` at `S3SinkTask.put` with them.
+
+## Issue 3: Too many small objects
+
+The number of objects is the number of times a file closes, for each topic partition and each path. Each fix below makes files close less often.
+
+### flush.size is low for the traffic
+
+`flush.size=3` is the value in `etc/quickstart-s3.properties`, the example configuration in the connector archive, and in the [quick start](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#quick-start) ("flush.size=3 for this example"). On the 1000 records of the topic it wrote 333 objects of 3 records, and logged 333 `ROTATION TRIGGERED: Flush size limit reached` lines. The 1000th record stayed in an open file, and the group stood at offset 999.
+
+**Fix: raise `flush.size` and bound the wait with a schedule.** With `flush.size=500`, `rotate.schedule.interval.ms=30000` and `timezone=UTC`, the same 1000 records arrived in 2 objects of 500, and the group reached offset 1000:
+
+```json
+{
+  "flush.size": "500",
+  "rotate.schedule.interval.ms": "30000",
+  "timezone": "UTC"
+}
+```
+
+### A short schedule on many partitions
+
+`rotate.schedule.interval.ms` closes one file per topic partition at every scheduled time, if the file has records. The lab sent 3 records a second for 60 seconds, keyed by id, into a topic with 1 partition and into a topic with 6, with `flush.size=1000` and `timezone=UTC`:
+
+| Topic | `rotate.schedule.interval.ms` | Kafka Connect 4.3.1 | Kafka Connect 3.2.0 |
+| --- | --- | --- | --- |
+| 1 partition | `10000` | 7 objects, 12 to 30 records, average 25.7 | 7 objects, 9 to 30 records, average 25.7 |
+| 6 partitions | `10000` | 41 objects, 1 to 11 records, average 4.4 | 42 objects, 1 to 10 records, average 4.3 |
+| 6 partitions | `60000` | 12 objects, 6 to 26 records, average 15.0 | 12 objects, 5 to 27 records, average 15.0 |
+
+Each object holds the records of one partition in one interval, so the count is about the number of partitions times the number of intervals. The counts depend on timing and change from run to run.
+
+**Fix: a longer schedule, or fewer partitions for a topic this small.** With a 60-second schedule the 6-partition topic took 12 objects, 2 per partition, instead of 41 or 42.
+
+### A time-based partitioner and records from two hours
+
+With an hourly `TimeBasedPartitioner` and `timestamp.extractor=RecordField` on a `ts` field, the topic held 200 records whose `ts` alternated between 10:59:50 and 11:00:10 UTC. They are 20 seconds apart, in two hourly paths. With `rotate.interval.ms=600000` the sink wrote 199 objects of 1 record each, and logged 199 lines like this one:
+
+```text
+INFO   ||  ROTATION TRIGGERED: Partition change rotation for topic-partition events-0, time elapsed: 20000ms (limit: 600000ms), records in file: 0   [io.confluent.connect.s3.TopicPartitionWriter]
+```
+
+With `rotate.interval.ms` set, a record whose path differs from the open file's path closes that file, unless `rotate.file.on.partition.change` is `false`. Records from two hours that alternate therefore close a file each time.
+
+**Fix: let both files stay open.** On the same 200 records:
+
+| Settings | Objects |
+| --- | --- |
+| `rotate.interval.ms=600000` | 199, of 1 record each |
+| `rotate.schedule.interval.ms=30000` instead of `rotate.interval.ms` | 2, of 100 records each |
+| `rotate.interval.ms=600000`, `rotate.file.on.partition.change=false` and `rotate.schedule.interval.ms=30000` | 2, of 100 records each |
+
+`rotate.file.on.partition.change` defaults to `true`. It came with [pull request 715](https://github.com/confluentinc/kafka-connect-storage-cloud/pull/715), merged in October 2024, and is in the source at the 11.0.0, 10.5.25 and 10.3.22 tags but not at 10.6.0, so check that your version has it. On a version without it, use `rotate.schedule.interval.ms` instead of `rotate.interval.ms`.
+
+## Check what your connector version supports
+
+The settings on this page arrived in different releases, and patch releases of older lines picked several of them up later. The list that matters is the one your worker loaded:
+
+```bash
+curl -s localhost:8083/connector-plugins/io.confluent.connect.s3.S3SinkConnector/config | jq -r '.[] | select(.name | test("^(flush.size|rotate|timezone|behavior.on.null|tombstone)")) | "\(.name) default=\(.default_value)"'
+```
+
+The lab's `up` step reads the same endpoint, which Kafka Connect 3.2.0 and 4.3.1 both answered. For connector 12.1.16 it listed these defaults, among others:
+
+```text
+  flush.size                       required=true  default=(none)
+  rotate.interval.ms               required=false default='-1'
+  rotate.schedule.interval.ms      required=false default='-1'
+  rotate.file.on.partition.change  required=false default='true'
+  timezone                         required=false default=''
+  behavior.on.null.values          required=false default='fail'
+  report.null.values.to.dlq        required=false default='true'
+```
+
+A setting that is missing from the answer is not in the installed connector.
+
+## Prevent it
+
+- Alert on the sink's consumer group: a `CURRENT-OFFSET` that stays at `-` or stops moving while records arrive. In every run on this page the task said `RUNNING` while nothing was written.
+- Pair `flush.size` with `rotate.schedule.interval.ms` and `timezone`, unless you need the exactly-once guarantee that the Confluent documentation ties to `rotate.interval.ms`.
+- Size `flush.size` and the schedule for the traffic of one partition, not of the topic.
+- Set `behavior.on.null.values` before an S3 sink reads a topic with deletes.
+- Keep the word in `tombstone.encoded.partition` out of topic names and `topics.dir`, or change the setting.
+
+:::note[How OLake Go handles this]
+
+OLake Go does not run on Kafka Connect, so it has none of the settings on this page. Its Parquet writer starts a new file by size: [**Max File Size (MB)**](/docs/writers/parquet/config/) "Rolls a partition into a new parquet file once the current file reaches this size in MB" and "Defaults to 512 when unset."
+
+:::
+
+<R.HowWeReproduced />
+
+## References
+
+- Confluent, Amazon S3 Sink connector: [rotation of S3 objects](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#s3-object-uploads), [exactly-once delivery](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#exactly-once-delivery-on-top-of-eventual-consistency), [credentials provider chain](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#credentials-provider-chain), [upgrading to version 11.x](https://docs.confluent.io/kafka-connectors/s3-sink/current/overview.html#upgrading-to-version-11-x), [configuration reference](https://docs.confluent.io/kafka-connectors/s3-sink/current/configuration_options.html)
+- Connector source at the v12.1.16 tag: [`TopicPartitionWriter.java`](https://github.com/confluentinc/kafka-connect-storage-cloud/blob/v12.1.16/kafka-connect-s3/src/main/java/io/confluent/connect/s3/TopicPartitionWriter.java), [`S3SinkConnectorConfig.java`](https://github.com/confluentinc/kafka-connect-storage-cloud/blob/v12.1.16/kafka-connect-s3/src/main/java/io/confluent/connect/s3/S3SinkConnectorConfig.java), [`S3SinkTask.java`](https://github.com/confluentinc/kafka-connect-storage-cloud/blob/v12.1.16/kafka-connect-s3/src/main/java/io/confluent/connect/s3/S3SinkTask.java)
+- Apache Kafka 4.3: [`offset.flush.interval.ms`](https://kafka.apache.org/43/configuration/kafka-connect-configs/#connectconfigs_offset.flush.interval.ms)
+- Connector issues: [144](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/144) (`rotate.interval.ms` relies on new data, 2018), [195](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/195) (the three rotation settings, open since 2018), [715](https://github.com/confluentinc/kafka-connect-storage-cloud/pull/715) (rotation on partition change, 2024), [42](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/42) (null-valued records, 2017 to 2019), [601](https://github.com/confluentinc/kafka-connect-storage-cloud/pull/601) (writing null records, 2022), [221](https://github.com/confluentinc/kafka-connect-storage-cloud/issues/221) (`NullPointerException` with topic-renaming transformations, open)
+- Debezium 3.7: [`tombstones.on.delete`](https://debezium.io/documentation/reference/3.7/connectors/mysql.html#mysql-property-tombstones-on-delete)
+- The same `Exiting WorkerSinkTask` failure with a JDBC sink, and the restart calls: [Kafka Connect: will not recover until manually restarted](/docs/runbooks/kafka-connect/task-failed-will-not-recover/)
