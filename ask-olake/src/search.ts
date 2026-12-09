@@ -1,3 +1,5 @@
+import { loading, whenReady } from './ready.ts'
+
 export type Hit = { url: string; title: string; text: string; score: number }
 
 export type Options = {
@@ -104,6 +106,14 @@ export async function search(
   question: string,
   options: Partial<Options> = {}
 ): Promise<Hit[]> {
+  return whenReady(() => find(env, question, options))
+}
+
+async function find(
+  env: { DB: D1Database; AI?: Ai },
+  question: string,
+  options: Partial<Options>
+): Promise<Hit[]> {
   const {
     limit,
     titleWeight,
@@ -141,6 +151,7 @@ export async function search(
   const [together, nearAll] = await Promise.all([
     matching(),
     nearest(env, question, pool + sitePages, info?.built ?? 0).catch((error) => {
+      if (loading(error)) throw error
       console.error(`meaning search failed: ${error}`)
       return []
     })

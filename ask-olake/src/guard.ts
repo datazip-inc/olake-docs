@@ -1,4 +1,5 @@
 import { spentToday } from './log.ts'
+import { whenReady } from './ready.ts'
 
 export type Env = {
   DB: D1Database
@@ -99,7 +100,7 @@ export async function whyNot(env: Env, who: string): Promise<string | null> {
     return 'You are asking faster than I can answer. Please wait a minute and try again.'
   if ((await spentToday(env.DB)) >= Number(env.DAILY_BUDGET_USD))
     return 'AskOlake has answered all it can for today. Please come back tomorrow.'
-  const limit = await overLimit(env.DB, who).catch((error) => {
+  const limit = await whenReady(() => overLimit(env.DB, who)).catch((error) => {
     console.error('could not count the question:', error)
     return null
   })

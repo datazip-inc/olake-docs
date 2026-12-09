@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { mock } from 'node:test'
 import { toSql } from '../ingest/build.ts'
 
 const SCHEMA = readFileSync(join(import.meta.dirname, '../schema.sql'), 'utf8')
@@ -33,6 +34,24 @@ export function testDb(
     )
   )
   return Object.assign(asD1(sqlite), { sqlite })
+}
+
+export function loading(db: D1Database, refuse: (sql: string) => boolean): D1Database {
+  const busy = async () => {
+    throw new Error('D1_ERROR: Currently processing a long-running import.')
+  }
+  const refused = { bind: () => refused, all: busy, first: busy, run: busy }
+  return {
+    prepare: (sql: string) => (refuse(sql) ? refused : db.prepare(sql))
+  } as unknown as D1Database
+}
+
+export function shortWaits(): () => number {
+  const timers = mock.method(globalThis, 'setTimeout', (done: () => void, ms: number) => {
+    if (ms < 1000) done()
+    return 0
+  })
+  return () => timers.mock.calls.filter((call) => Number(call.arguments[1]) < 1000).length
 }
 
 export function modelReply(pieces: string[], cost = 0.001): Response {

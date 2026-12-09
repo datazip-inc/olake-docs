@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import type { Env } from '../src/guard.ts'
 import { report } from '../src/report.ts'
-import { testDb } from './helpers.ts'
+import { loading, shortWaits, testDb } from './helpers.ts'
 
 const DB = testDb([])
 const add = (id: string, question: string, uncertain: number, vote: number | null, age = 0) =>
@@ -60,6 +60,16 @@ test('shows the totals, and the unanswered questions grouped and counted', async
   assert.match(html, /<td>Does OLake support Cassandra\?<\/td><td>2<\/td>/, 'asked twice, one row')
   assert.match(html, /<td>Outdated Info<\/td>/)
   assert.ok(!html.includes('An old question'), 'older than 30 days')
+})
+
+test('waits for the numbers while a new index is being loaded', async () => {
+  shortWaits()
+  const seen = new Set<string>()
+  const busy = env({ DB: loading(DB, (sql) => seen.size !== seen.add(sql).size) })
+  const response = await open('s3cret-token', busy)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /<b>4<\/b>questions/)
+  mock.restoreAll()
 })
 
 test('shows what visitors typed as text, never as HTML', async () => {

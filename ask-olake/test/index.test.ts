@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
 import { network, type Env } from '../src/guard.ts'
 import worker from '../src/index.ts'
-import { modelReply, sentTo, testDb } from './helpers.ts'
+import { loading, modelReply, sentTo, shortWaits, testDb } from './helpers.ts'
 
 const CHUNKS = [
   {
@@ -103,6 +103,26 @@ test('passes the earlier turns to the model, and only well-formed ones', async (
     { role: 'user', content: 'How for Postgres?' },
     { role: 'assistant', content: 'Set wal_level.' }
   ])
+})
+
+test('answers, counts and logs a question while a new index is being loaded', async () => {
+  mock.method(globalThis, 'fetch', async () => modelReply(['Set wal_level [1].']))
+  shortWaits()
+  const seen = new Set<string>()
+  const { sqlite } = env.DB
+  env.DB = Object.assign(
+    loading(env.DB, (sql) => seen.size !== seen.add(sql).size),
+    { sqlite }
+  )
+  const { response, events } = await ask({ question: 'How do I enable CDC on Postgres?' })
+  assert.equal(response.status, 200)
+  const final = events.at(-1)!
+  assert.equal(final.event, 'final')
+  assert.equal(final.data.sources[0].url, 'https://olake.io/docs/postgres/#cdc')
+  assert.equal(logged().length, 1)
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM asked').get()!.n, 1)
+  assert.equal((await post('feedback', { id: final.data.id, vote: 1 })).response.status, 204)
+  assert.equal(logged()[0].vote, 1)
 })
 
 test('says it found nothing, without calling the model, when no chunk matches', async () => {

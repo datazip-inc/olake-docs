@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { DIMS, search, toQuery } from '../src/search.ts'
-import { testDb } from './helpers.ts'
+import { loading, shortWaits, testDb } from './helpers.ts'
 
 test('turns a question into its topic words, joined by OR', () => {
   assert.equal(
@@ -256,4 +256,31 @@ test('adds pages of the site after the docs, and never in place of them', async 
   ])
   assert.deepEqual(await urls('benchmark', { siteLimit: 0 }), all.slice(0, 2))
   assert.deepEqual(await urls('webinar iceberg'), ['https://olake.io/webinar/w-1/'])
+})
+
+test('waits and searches again while a new index is being loaded', async () => {
+  const pages = testDb(PAGES, vectorsOf([0, 1, 2]))
+  pages.sqlite.exec('UPDATE index_info SET built = 401')
+  const waits = shortWaits()
+  const refusing = (times: number, only = '') =>
+    loading(pages, (sql) => sql.includes(only) && times-- > 0)
+  const urls = async (DB: D1Database, AI?: Ai) =>
+    (await search({ DB, AI }, 'binlog')).map((hit) => hit.url)
+  assert.deepEqual(await urls(refusing(2)), [`${DOCS}/mysql/`])
+  assert.equal(waits(), 2)
+  assert.deepEqual(
+    await urls(refusing(1, 'vectors'), ai(2)),
+    [`${DOCS}/mysql/`, `${DOCS}/kafka/`, `${DOCS}/slots/`],
+    'the search by meaning is not dropped'
+  )
+  await assert.rejects(urls(refusing(Infinity)), /long-running import/, 'it gives up in the end')
+  const before = waits()
+  const broken = {
+    prepare: () => {
+      throw new Error('no such table: chunks')
+    }
+  } as unknown as D1Database
+  await assert.rejects(urls(broken), /no such table/)
+  assert.equal(waits(), before, 'any other error is not waited for')
+  mock.restoreAll()
 })

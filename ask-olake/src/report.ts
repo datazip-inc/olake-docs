@@ -1,5 +1,6 @@
 import type { Env } from './guard.ts'
 import { sign } from './hmac.ts'
+import { whenReady } from './ready.ts'
 
 const DAY = 86400
 const ENTITIES: Record<string, string> = {
@@ -47,10 +48,7 @@ export async function report(request: Request, env: Env): Promise<Response> {
 
   const since = Math.floor(Date.now() / 1000) - 30 * DAY
   const rows = <T>(sql: string) =>
-    env.DB.prepare(sql)
-      .bind(since)
-      .all<T>()
-      .then(({ results }) => results)
+    whenReady(() => env.DB.prepare(sql).bind(since).all<T>()).then(({ results }) => results)
   const [[totals], days, gaps, disliked, recent] = await Promise.all([
     rows<{ asked: number; unanswered: number; up: number; down: number; cost: number }>(
       `SELECT count(*) AS asked, coalesce(sum(uncertain), 0) AS unanswered,
