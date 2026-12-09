@@ -37,6 +37,14 @@ test('writes an issue as its state and labels, the report, then the replies', ()
   assert.ok(section.text.endsWith('x\n\n**Reply:** Fixed in v0.12.0.\n\n**Reply:** Thanks!'))
   assert.ok(section.text.length < 3200, 'a long report is cut')
   assert.equal(issueSection('demo', issue(8, { body: null }), []).text, 'GitHub issue, open.')
+  // A log that is cut inside its code block: the block is closed, so the replies stay text.
+  const cut = issueSection(
+    'demo',
+    issue(9, { body: `It fails:\n\`\`\`\n${'log line\n'.repeat(500)}\`\`\`` }),
+    ['Fixed.']
+  )
+  assert.equal(cut.text.match(/```/g)!.length, 2)
+  assert.ok(cut.text.endsWith('\n```\n\n**Reply:** Fixed.'))
 })
 
 test('reads every page of issues and replies, without pull requests and bot comments', async () => {

@@ -20,13 +20,16 @@ const MAX_COMMENT_CHARS = 1500
 const MAX_COMMENTS = 6
 // HTML comments (issue templates are full of them), tags, and images.
 const NOT_TEXT = /<!--[\s\S]*?-->|<\/?[a-z][^>]*>|!\[[^\]]*\]\([^)]*\)/gi
-const clean = (text: string | null, limit: number) =>
-  (text ?? '')
+const clean = (text: string | null, limit: number) => {
+  const cut = (text ?? '')
     .replace(NOT_TEXT, '')
     .replace(/\r/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, limit)
+  // A code block that the cut, or its writer, left open is closed: it would take in what follows.
+  return (cut.match(/```/g)?.length ?? 0) % 2 ? `${cut}\n\`\`\`` : cut
+}
 
 /** One issue as a section: its state and labels, the report, then the replies. */
 export function issueSection(repo: string, issue: Issue, replies: string[]): Section {
