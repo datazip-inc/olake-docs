@@ -38,8 +38,9 @@ test('builds the conversation: rules, earlier turns, then numbered sources and t
 
 test('removes citation marks from a stream, however the pieces are cut', () => {
   const reply =
-    'Set `wal_level` [1]. Then create a slot [2][3], see args[0] and [SOURCE-TYPE] [1, 2].\n\n1. Run it [12]'
-  const clean = 'Set `wal_level`. Then create a slot, see args[0] and [SOURCE-TYPE].\n\n1. Run it'
+    'Set `wal_level` [1]. Then create a slot [2][3] and a publication[4][5], see `args[0]` and [SOURCE-TYPE] [1, 2].\n\n1. Run it [12]\n```\nparts[1]\n```'
+  const clean =
+    'Set `wal_level`. Then create a slot and a publication, see `args[0]` and [SOURCE-TYPE].\n\n1. Run it\n```\nparts[1]\n```'
   for (const size of [1, 2, 3, 5, 8, 200]) {
     const visible = withoutMarks()
     let shown = ''
@@ -63,6 +64,18 @@ test('finishes an answer: marks removed, cited sources in the order of citing, o
   ])
   assert.deepEqual(result, {
     answer: 'Create a slot. Set the level. Ignore and.',
+    sources: [
+      { url: 'https://olake.io/docs/p2/', title: 'Page 2' },
+      { url: 'https://olake.io/docs/p1/', title: 'Page 1' }
+    ],
+    uncertain: false
+  })
+})
+
+test('a mark written right after a word is a citation, except in code', () => {
+  const result = finish('Create a slot[2]. Keep `bucket[32]` as it is[1][2].', [hit(1), hit(2)])
+  assert.deepEqual(result, {
+    answer: 'Create a slot. Keep `bucket[32]` as it is.',
     sources: [
       { url: 'https://olake.io/docs/p2/', title: 'Page 2' },
       { url: 'https://olake.io/docs/p1/', title: 'Page 1' }

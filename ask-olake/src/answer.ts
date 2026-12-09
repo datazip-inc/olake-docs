@@ -75,9 +75,26 @@ export function buildMessages(
   ]
 }
 
-// One or more citation marks, with the space before them: " [1]", "[2][3]", " [1, 4]". A bracket
-// right after a letter or digit is code (args[0]) and is left alone.
-const MARKS = / ?(?<![\w\]])(?:\[\d+(?:, ?\d+)*\])+/g
+// A backtick, or one or more citation marks with the space before them: " [1]", "[2][3]", " [1, 4]".
+const MARKS = /`| ?(?:\[\d+(?:, ?\d+)*\])+/g
+
+/**
+ * Takes the citation marks out of `text` and tells which sources they cited. Between backticks a
+ * bracket right after a letter or digit is code (args[0]) and is left alone. `before` is the
+ * character in front of `text`, and `code` says whether `text` starts between backticks.
+ */
+function strip(text: string, before = '', code = false) {
+  const cited: number[] = []
+  const clean = text.replace(MARKS, (found, at: number) => {
+    if (found === '`') code = !code
+    else if (!code || !/^\[/.test(found) || !/[\w\]]/.test(text[at - 1] ?? before)) {
+      cited.push(...(found.match(/\d+/g) ?? []).map(Number))
+      return ''
+    }
+    return found
+  })
+  return { clean, cited, code }
+}
 
 /**
  * Removes the citation marks from an answer that arrives in pieces. The reader sees the sources
@@ -85,17 +102,16 @@ const MARKS = / ?(?<![\w\]])(?:\[\d+(?:, ?\d+)*\])+/g
  * of a mark is held back until the next piece.
  */
 export function withoutMarks(): (piece: string) => string {
-  let shown = '' // the last character shown: a bracket right after a letter is not a mark
+  let shown = '' // the last character shown
+  let code = false
   let held = ''
   return (piece) => {
-    const text = shown + held + piece
+    const text = held + piece
     held = / ?(?:\[[\d, \]\[]*)?$/.exec(text)?.[0] ?? ''
-    const next = text
-      .slice(0, text.length - held.length)
-      .replace(MARKS, '')
-      .slice(shown.length)
-    shown = next.slice(-1) || shown
-    return next
+    const next = strip(text.slice(0, text.length - held.length), shown, code)
+    shown = next.clean.slice(-1) || shown
+    code = next.code
+    return next.clean
   }
 }
 
@@ -104,14 +120,12 @@ export function finish(
   reply: string,
   hits: Hit[]
 ): { answer: string; sources: Source[]; uncertain: boolean } {
-  const cited = [...reply.matchAll(MARKS)]
-    .flatMap((mark) => mark[0].match(/\d+/g) ?? [])
-    .map(Number)
+  const { clean, cited } = strip(reply)
   const sources = new Map<string, Source>()
   for (const hit of cited.map((n) => hits[n - 1])) {
     if (hit) sources.set(hit.url, { url: hit.url, title: hit.title })
   }
-  const answer = reply.replace(MARKS, '').trim()
+  const answer = clean.trim()
   // An answer that cites nothing is not backed by the docs: the reader is pointed to the
   // community. Not so for a reply that needs no source, such as a greeting.
   return {
