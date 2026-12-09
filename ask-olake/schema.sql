@@ -20,7 +20,11 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(
 
 CREATE TABLE vectors (first_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 
-CREATE TABLE index_info (built INTEGER NOT NULL, code_from INTEGER NOT NULL);
+CREATE TABLE index_info (
+  built INTEGER NOT NULL,
+  code_from INTEGER NOT NULL,
+  site_from INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS questions (
   id TEXT PRIMARY KEY,

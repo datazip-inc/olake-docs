@@ -46,6 +46,7 @@ export function latestReleases(chunks: Chunk[]): Chunk[] {
 }
 
 const VECTORS_PER_ROW = 150
+const SITE = /^https:\/\/olake\.io\/(?!(?:docs|blog|compare|learn|customer-stories)\/)/
 
 export function toSql(
   chunks: Chunk[],
@@ -54,8 +55,14 @@ export function toSql(
 ): string {
   const quote = (text: string) => `'${text.replaceAll("'", "''")}'`
   const isCode = (i: number) => CODE.test(chunks[i].title)
+  const isSite = (i: number) => SITE.test(chunks[i].url)
   const all = chunks.map((_, i) => i)
-  const order = [...all.filter((i) => !isCode(i)), ...all.filter(isCode)]
+  const order = [
+    ...all.filter((i) => !isCode(i) && !isSite(i)),
+    ...all.filter(isSite),
+    ...all.filter(isCode)
+  ]
+  const codeFrom = order.findIndex(isCode) + 1 || chunks.length + 1
   const rows = order.map((i, at) => {
     const { url, title, text } = chunks[i]
     return `INSERT INTO chunks (id, url, title, text) VALUES (${at + 1}, ${quote(url)}, ${quote(title)}, ${quote(text)});`
@@ -72,7 +79,7 @@ export function toSql(
     schema,
     ...rows,
     "INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild');",
-    `INSERT INTO index_info (built, code_from) VALUES (unixepoch(), ${order.findIndex(isCode) + 1 || chunks.length + 1});`,
+    `INSERT INTO index_info (built, code_from, site_from) VALUES (unixepoch(), ${codeFrom}, ${order.findIndex(isSite) + 1 || codeFrom});`,
     ''
   ].join('\n')
 }

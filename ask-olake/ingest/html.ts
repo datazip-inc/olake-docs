@@ -71,9 +71,12 @@ export function parsePage(html: string): Section[] {
   const first = (test: (el: Element) => boolean): Element | undefined => find(root, test)[0]
   const canonical = first((el) => el.tagName === 'link' && attr(el, 'rel') === 'canonical')
   const robots = first((el) => el.tagName === 'meta' && attr(el, 'name') === 'robots')
-  const content = first(
-    (el) => hasClass(el, 'theme-doc-markdown') || attr(el, 'id') === '__blog-post-container'
-  )
+  const content =
+    first(
+      (el) => hasClass(el, 'theme-doc-markdown') || attr(el, 'id') === '__blog-post-container'
+    ) ??
+    (first((el) => el.tagName === 'html' && hasClass(el, 'plugin-pages')) &&
+      first((el) => el.tagName === 'main'))
   if (!canonical || !content || /noindex/i.test(robots ? attr(robots, 'content') : '')) return []
   const pageUrl = attr(canonical, 'href')
 
@@ -96,7 +99,8 @@ export function parsePage(html: string): Section[] {
     if (!isElement(node)) return ''
     const el = node
     const tag = el.tagName
-    if (NOT_CONTENT.has(tag) || hasClass(el, 'hash-link')) return ''
+    const opens = tag === 'button' && attr(el, 'aria-expanded')
+    if ((NOT_CONTENT.has(tag) && !opens) || hasClass(el, 'hash-link')) return ''
     if (hasClass(el, 'olake-code__lang') || (tag === 'aside' && hasClass(el, 'not-prose')))
       return ''
 
@@ -159,6 +163,7 @@ export function parsePage(html: string): Section[] {
 
   const parts = children(content).split(/\0H(\d+)\0/)
   const sections: Section[] = []
+  const seen = new Set<string>()
   let h2 = ''
   let heading = ''
   let anchor = ''
@@ -169,12 +174,13 @@ export function parsePage(html: string): Section[] {
       heading = level === 2 || !h2 ? text : `${h2} > ${text}`
       anchor = id
     }
-    const text = tidy(parts[i])
+    const text = tidy(parts[i].replace(/^- *$/gm, ''))
+      .replace(/^\0>/, '')
       .replaceAll('\0>', '  ')
       .replace(/(^ *(?:- )?)?\0C(\d+)\0/gm, (_, lead = '', n) =>
         (lead + codeBlocks[Number(n)]).replaceAll('\n', `\n${' '.repeat(lead.length)}`)
       )
-    if (text)
+    if (text && !seen.has(`${heading}\n${text}`) && seen.add(`${heading}\n${text}`))
       sections.push({
         pageUrl,
         url: anchor ? `${pageUrl}#${anchor}` : pageUrl,

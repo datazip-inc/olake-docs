@@ -64,6 +64,7 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       const hits = await search(env, redactSecrets(query.slice(0, MAX_QUESTION_CHARS)), {
         limit: RESULTS,
         bestPage: 0,
+        siteLimit: 0,
         codeLimit: 0
       })
       return said(

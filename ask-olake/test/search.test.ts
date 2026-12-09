@@ -229,3 +229,31 @@ test('searches by keyword alone when the index has no vectors or Workers AI fail
   assert.equal(logged.mock.callCount(), 1)
   mock.restoreAll()
 })
+
+test('adds pages of the site after the docs, and never in place of them', async () => {
+  const mixed = testDb([
+    {
+      url: 'https://olake.io/',
+      title: 'Benchmark',
+      text: 'Benchmark, benchmark: the benchmark numbers.'
+    },
+    {
+      url: `${DOCS}/benchmarks/`,
+      title: 'Speed',
+      text: 'The benchmark ran on 4 billion rows.'
+    },
+    { url: `${DOCS}/postgres/`, title: 'Postgres', text: 'Run the benchmark against Postgres.' },
+    { url: 'https://olake.io/webinar/w-1/', title: 'Webinar', text: 'A webinar about Iceberg.' }
+  ])
+  const urls = async (question: string, options = {}) =>
+    (await search({ DB: mixed }, question, options)).map((hit) => hit.url)
+  const all = await urls('benchmark')
+  assert.deepEqual(all.slice(0, 2).sort(), [`${DOCS}/benchmarks/`, `${DOCS}/postgres/`])
+  assert.deepEqual(all.slice(2), ['https://olake.io/'])
+  assert.deepEqual(await urls('benchmark', { limit: 1, bestPage: 0, blogWeight: 5 }), [
+    all[0],
+    'https://olake.io/'
+  ])
+  assert.deepEqual(await urls('benchmark', { siteLimit: 0 }), all.slice(0, 2))
+  assert.deepEqual(await urls('webinar iceberg'), ['https://olake.io/webinar/w-1/'])
+})

@@ -10,6 +10,7 @@ export type Options = {
   issueWeight: number
   pairWeight: number
   codeLimit: number
+  siteLimit: number
 }
 export const DEFAULTS: Options = {
   limit: 12,
@@ -20,7 +21,8 @@ export const DEFAULTS: Options = {
   repoWeight: 0.8,
   issueWeight: 0.6,
   pairWeight: 0.7,
-  codeLimit: 3
+  codeLimit: 3,
+  siteLimit: 3
 }
 
 export const EMBEDDING_MODEL = '@cf/qwen/qwen3-embedding-0.6b'
@@ -111,7 +113,8 @@ export async function search(
     repoWeight,
     issueWeight,
     pairWeight,
-    codeLimit
+    codeLimit,
+    siteLimit
   } = { ...DEFAULTS, ...options }
   const query = toQuery(question)
   if (!query && !env.AI) return []
@@ -119,8 +122,12 @@ export async function search(
   const info = await env.DB.prepare('SELECT * FROM index_info').first<{
     built: number
     code_from?: number
+    site_from?: number
   }>()
   const isCode = (id: number) => id >= (info?.code_from ?? Infinity)
+  const isSite = (id: number) => !isCode(id) && id >= (info?.site_from ?? Infinity)
+  const isDoc = (id: number) => !isCode(id) && !isSite(id)
+  const sitePages = Math.max(0, (info?.code_from ?? 0) - (info?.site_from ?? Infinity))
   const matching = async (): Promise<number[]> => {
     if (!query) return []
     const { results } = await env.DB.prepare(
@@ -131,14 +138,15 @@ export async function search(
       .all<{ id: number }>()
     return results.map((row) => row.id)
   }
-  const [together, near] = await Promise.all([
+  const [together, nearAll] = await Promise.all([
     matching(),
-    nearest(env, question, pool, info?.built ?? 0).catch((error) => {
+    nearest(env, question, pool + sitePages, info?.built ?? 0).catch((error) => {
       console.error(`meaning search failed: ${error}`)
       return []
     })
   ])
-  const keyword = together.filter((id) => !isCode(id)).slice(0, pool)
+  const near = nearAll.filter((id) => !isSite(id)).slice(0, pool)
+  const keyword = together.filter(isDoc).slice(0, pool)
   const merged = (rankings: number[][]) => {
     const scores = new Map<number, number>()
     for (const ranking of rankings)
@@ -147,14 +155,21 @@ export async function search(
       )
     return scores
   }
-  const docs = merged([keyword, near.filter((id) => !isCode(id))])
-  const best = codeLimit
-    ? [...merged([together.slice(0, limit * 3), near])].sort((a, b) => b[1] - a[1]).slice(0, limit)
-    : []
-  const codeScores = new Map(best.filter(([id]) => isCode(id)))
+  const docs = merged([keyword, near.filter(isDoc)])
+  const best = (keywords: number[], vectors: number[]) =>
+    [...merged([keywords.slice(0, limit * 3), vectors])].sort((a, b) => b[1] - a[1]).slice(0, limit)
+  const codeScores = new Map(
+    codeLimit
+      ? best(
+          together.filter((id) => !isSite(id)),
+          near
+        ).filter(([id]) => isCode(id))
+      : []
+  )
+  const siteScores = new Map(siteLimit ? best(together, nearAll).filter(([id]) => isSite(id)) : [])
 
   const rows = new Map<number, Row>()
-  const wanted = [...docs.keys(), ...codeScores.keys()]
+  const wanted = [...docs.keys(), ...codeScores.keys(), ...siteScores.keys()]
   if (wanted.length) {
     const { results } = await env.DB.prepare(
       'SELECT id, url, title, text FROM chunks WHERE id IN (SELECT value FROM json_each(?1))'
@@ -181,10 +196,13 @@ export async function search(
   })
   hits.sort((a, b) => b.score - a.score)
 
-  const code = [...codeScores].flatMap(([id, score]): Hit[] => {
-    const row = rows.get(id)
-    return row ? [{ url: row.url, title: row.title, text: row.text, score }] : []
-  })
+  const extra = (scores: Map<number, number>) =>
+    [...scores].flatMap(([id, score]): Hit[] => {
+      const row = rows.get(id)
+      return row ? [{ url: row.url, title: row.title, text: row.text, score }] : []
+    })
+  const code = extra(codeScores)
+  const site = extra(siteScores)
 
   const texts = new Set<string>()
   const pages = new Map<string, number>()
@@ -202,5 +220,10 @@ export async function search(
   const more = hits
     .filter((hit) => pageOf(hit.url) === first && !seen.has(hit.text) && seen.add(hit.text))
     .slice(0, bestPage)
-  return [...picked, ...more, ...code.filter(distinct).slice(0, codeLimit)]
+  return [
+    ...picked,
+    ...more,
+    ...site.filter(distinct).slice(0, siteLimit),
+    ...code.filter(distinct).slice(0, codeLimit)
+  ]
 }

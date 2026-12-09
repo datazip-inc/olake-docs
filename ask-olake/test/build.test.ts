@@ -163,3 +163,49 @@ test('names the latest release of each product, from the release-notes pages', (
     ]
   )
 })
+
+test('puts the pages of the site that are neither docs nor posts after them, before the code', () => {
+  const chunk = (url: string, title: string) => ({ url, pageUrl: url, title, text: title })
+  const code = chunk(
+    'https://github.com/datazip-inc/olake-go/blob/HEAD/a.go#L1',
+    'demo source code / a.go'
+  )
+  const docs = [
+    chunk('https://olake.io/blog/post/', 'Post'),
+    chunk('https://olake.io/docs/install/', 'Install')
+  ]
+  const db = new DatabaseSync(':memory:')
+  db.exec(
+    toSql(
+      [
+        chunk('https://olake.io/webinar/w-1/', 'Webinar'),
+        code,
+        chunk('https://olake.io/', 'Home'),
+        ...docs
+      ],
+      SCHEMA
+    )
+  )
+  assert.deepEqual(
+    db
+      .prepare('SELECT title FROM chunks ORDER BY id')
+      .all()
+      .map((row) => row.title),
+    ['Post', 'Install', 'Webinar', 'Home', 'demo source code / a.go']
+  )
+  assert.deepEqual(
+    { ...db.prepare('SELECT site_from, code_from FROM index_info').get() },
+    {
+      site_from: 3,
+      code_from: 5
+    }
+  )
+  db.exec(toSql([...docs, code], SCHEMA))
+  assert.deepEqual(
+    { ...db.prepare('SELECT site_from, code_from FROM index_info').get() },
+    {
+      site_from: 3,
+      code_from: 3
+    }
+  )
+})

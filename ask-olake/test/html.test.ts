@@ -196,3 +196,54 @@ test('names a page without an h1 by its <title>', () => {
   assert.equal(intro.pageTitle, 'Deep dive into OLake Go')
   assert.equal(intro.text, 'Intro text.')
 })
+
+const SITE_PAGE = `<!doctype html><html class="plugin-pages plugin-id-default"><head><title>Community | OLake</title>
+<link rel=canonical href=https://olake.io/community/ /></head><body>
+<nav class=navbar><a href=/>Home</a></nav>
+<main><section><h1>Join the OLake community</h1><p>Meet the people who build OLake.</p><button>Join Slack</button></section>
+<section><h2>Monthly meetups</h2><p>We meet on the last Thursday of every month.</p></section>
+<section><h2>Questions</h2><ul><li><h3><button type=button aria-expanded=false>Is it free?<svg viewBox="0 0 1 1"></svg></button></h3>
+<div><p>Yes, under Apache 2.0.</p></div><li><h3><button type=button aria-expanded=false>Who runs it?</button></h3><div><p>The OLake team.</p></div></ul></section>
+<section><h2>Why join</h2><div><h3>Learn</h3><p>Talks every month.</p></div><div><h3>Learn</h3><p>Talks every month.</p></div></section>
+</main><footer><a href=/terms-of-use/>Terms</a></footer></body></html>`
+
+test('reads a standalone page from its main area, with the questions of an accordion as headings', () => {
+  assert.deepEqual(
+    parsePage(SITE_PAGE).map((s) => [title(s), s.text, s.url]),
+    [
+      [
+        'Join the OLake community',
+        'Meet the people who build OLake.',
+        'https://olake.io/community/'
+      ],
+      [
+        'Join the OLake community > Monthly meetups',
+        'We meet on the last Thursday of every month.',
+        'https://olake.io/community/'
+      ],
+      [
+        'Join the OLake community > Questions > Is it free?',
+        'Yes, under Apache 2.0.',
+        'https://olake.io/community/'
+      ],
+      [
+        'Join the OLake community > Questions > Who runs it?',
+        'The OLake team.',
+        'https://olake.io/community/'
+      ],
+      [
+        'Join the OLake community > Why join > Learn',
+        'Talks every month.',
+        'https://olake.io/community/'
+      ]
+    ]
+  )
+})
+
+test('does not read a list of posts, which has no content of its own', () => {
+  const list = SITE_PAGE.replace(
+    'plugin-pages plugin-id-default',
+    'blog-wrapper blog-list-page plugin-blog'
+  )
+  assert.deepEqual(parsePage(list), [])
+})
