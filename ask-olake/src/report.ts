@@ -1,8 +1,3 @@
-// A page for the team: what was asked, what the docs could not answer, and what it cost.
-//
-//   GET /admin   behind the browser's sign-in box. The password is the ADMIN_TOKEN secret, with
-//                any user name. Without that secret there is no page.
-
 import type { Env } from './guard.ts'
 import { sign } from './hmac.ts'
 
@@ -14,7 +9,6 @@ const ENTITIES: Record<string, string> = {
   '"': '&quot;',
   "'": '&#39;'
 }
-/** Text as it may stand in HTML. Everything a visitor typed goes through this. */
 const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ENTITIES[char])
 const day = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
 const table = (head: string[], rows: unknown[][]) =>
@@ -29,10 +23,7 @@ async function isTeam(request: Request, token: string): Promise<boolean> {
   let password = ''
   try {
     password = atob(sent).replace(/^[^:]*:/, '')
-  } catch {
-    // not base64: no password
-  }
-  // Signed before they are compared, so the time taken says nothing about the token.
+  } catch {}
   return (await sign(token, password)) === (await sign(token, token))
 }
 

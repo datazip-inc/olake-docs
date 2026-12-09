@@ -1,12 +1,3 @@
-// Builds the index: every page of the built site, and the docs and code of the repositories, cut into
-// chunks and written as one SQL file that fills the database.
-//
-//   npm run build && npm run ask-olake:index
-//
-// With CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN set, the chunks are also embedded for
-// meaning search. Without them the index is built for keyword search only.
-// With GITHUB_TOKEN set, the issues of the code repositories are read from GitHub and indexed.
-
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CODE, DIMS } from '../src/search.ts'
@@ -18,16 +9,13 @@ import { readRepo } from './repos.ts'
 
 const ASK_OLAKE = join(import.meta.dirname, '..')
 const SITE_BUILD = join(ASK_OLAKE, '../build')
-// The code repositories, checked out next to olake-docs, each with the folders to leave out.
 const REPOS: Record<string, string[]> = {
   'olake-go': [],
   'olake-ui': [],
   'olake-helm': [],
-  // Its integration tests are a module of their own, not a `test` folder.
   'olake-fusion': ['integration-tests']
 }
 
-/** The chunks of every page under a build folder of the site. */
 export function siteChunks(buildDir: string): Chunk[] {
   const files = readdirSync(buildDir, { recursive: true, encoding: 'utf8' })
   const pages = files.filter((file) => file.endsWith('index.html')).sort()
@@ -36,23 +24,15 @@ export function siteChunks(buildDir: string): Chunk[] {
   )
 }
 
-/**
- * One chunk per product that names its latest release, from the release-notes pages
- * (/docs/release/<product>/v1.2.0/). No page says which release is the latest, so without this
- * the bot cannot answer that question.
- */
 export function latestReleases(chunks: Chunk[]): Chunk[] {
   const latest = new Map<string, { version: number[]; pageUrl: string }>()
   for (const { pageUrl, title } of chunks) {
     const match = /\/docs\/release\/([\w-]+)\/(?:v[\d.]+-)?v(\d+)\.(\d+)\.(\d+)\/$/.exec(pageUrl)
     if (!match) continue
-    // A page holds several releases and its address names the first. Its title names them all:
-    // "OLake Go (v1.2.0 - v1.2.3)".
     const named = title.split(' > ')[0].matchAll(/\bv(\d+)\.(\d+)\.(\d+)\b/g)
     for (const numbers of [match.slice(2), ...Array.from(named, (name) => name.slice(1))]) {
       const version = numbers.map(Number)
       const best = latest.get(match[1])?.version ?? [-1]
-      // The first number that differs decides which version is newer.
       const at = version.findIndex((n, i) => n !== best[i])
       if (at >= 0 && version[at] > best[at]) latest.set(match[1], { version, pageUrl })
     }
@@ -65,14 +45,8 @@ export function latestReleases(chunks: Chunk[]): Chunk[] {
   }))
 }
 
-// A SQL statement may be 100 KB long in D1. This many vectors, as base64, stay under that.
 const VECTORS_PER_ROW = 150
 
-/**
- * The SQL that replaces the index with these chunks. `schema` is the content of schema.sql, and
- * `vectors` what embedChunks returned for the chunks. The chunks of source code are written last,
- * whatever their place in `chunks`: the search knows them by their id.
- */
 export function toSql(
   chunks: Chunk[],
   schema: string,
@@ -111,7 +85,6 @@ if (import.meta.main) {
   const pages = (chunks: Chunk[]) => new Set(chunks.map((chunk) => chunk.pageUrl)).size
   console.log(`site: ${site.length} chunks from ${pages(site)} pages`)
   console.log(`repositories: ${repos.length} chunks from ${pages(repos)} files`)
-  // Any GitHub token can read the issues of a public repository.
   const github = process.env.GITHUB_TOKEN
   const reports = github
     ? await Promise.all(Object.keys(REPOS).map((name) => readIssues(`datazip-inc/${name}`, github)))

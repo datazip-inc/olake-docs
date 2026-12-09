@@ -1,31 +1,17 @@
-// Turns one built page of the site into sections of plain, Markdown-like text.
-//
-// The index is built from the site's own build output (the `build` folder), not from the MDX
-// sources: shared snippets, tabs and components are only expanded at build time, so the built
-// page is what a reader actually sees.
-//
-// The pages are minified HTML (unquoted attributes, omitted closing tags), which only a parser
-// that follows the HTML standard reads correctly. parse5 is one.
-
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
 
 type Node = DefaultTreeAdapterMap['node']
 type Element = DefaultTreeAdapterMap['element']
 
 export type Section = {
-  /** Canonical URL of the page. */
   pageUrl: string
-  /** `pageUrl`, or `pageUrl#anchor` for the section under an h2 or h3. */
   url: string
-  /** The h1, after the breadcrumb trail on a docs page: "Sources / Postgres: Overview". */
   pageTitle: string
-  /** "Prerequisites", or "Setup > Config file" for an h3 under an h2. Empty for the page intro. */
   heading: string
   text: string
 }
 
 const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b)
-// The page title (h1) is kept apart from the text, the rest is page furniture.
 const NOT_CONTENT = new Set([
   'h1',
   'script',
@@ -63,7 +49,6 @@ const rawText = (node: Node): string =>
       ? node.childNodes.map(rawText).join('')
       : ''
 
-/** The elements under `node` that pass the test, in page order. It does not look inside a match. */
 function find(node: Node, test: (el: Element) => boolean): Element[] {
   if (!('childNodes' in node)) return []
   return node.childNodes.flatMap((child) =>
@@ -73,7 +58,6 @@ function find(node: Node, test: (el: Element) => boolean): Element[] {
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-/** Removes stray spaces and extra blank lines. Code blocks are not in the text at this point. */
 const tidy = (text: string) =>
   text
     .replaceAll(ZERO_WIDTH_SPACE, '')
@@ -87,7 +71,6 @@ export function parsePage(html: string): Section[] {
   const first = (test: (el: Element) => boolean): Element | undefined => find(root, test)[0]
   const canonical = first((el) => el.tagName === 'link' && attr(el, 'rel') === 'canonical')
   const robots = first((el) => el.tagName === 'meta' && attr(el, 'name') === 'robots')
-  // Docs pages and blog-style posts (blog, compare, learn, customer stories) keep their content here.
   const content = first(
     (el) => hasClass(el, 'theme-doc-markdown') || attr(el, 'id') === '__blog-post-container'
   )
@@ -97,19 +80,12 @@ export function parsePage(html: string): Section[] {
   const trail = find(root, (el) => hasClass(el, 'breadcrumbs__item'))
     .map((el) => oneLine(rawText(el)))
     .filter(Boolean)
-  // A page without an h1 is named by its <title>, which ends in the site name.
   const named = first((el) => el.tagName === 'h1') ?? first((el) => el.tagName === 'title')
   const h1 = oneLine(named ? rawText(named) : '').replace(/ \| OLake$/, '')
-  // The last breadcrumb is the short name of the page in the sidebar. An h1 that only extends it
-  // ("Postgres to ClickHouse: CDC via Apache Iceberg") takes its place, another h1 follows it.
   const last = trail.pop() ?? ''
   const name = h1.toLowerCase().startsWith(last.toLowerCase()) ? h1 : `${last}: ${h1}`
   const pageTitle = [...trail, name].join(' / ')
 
-  // Headings and code blocks are lifted out of the text while it is built and tidied, and
-  // referenced by a marker (the parser never lets a NUL character through). Headings then become
-  // the section breaks, and code is put back untouched. The indent of a list item is a marker
-  // too, because tidying removes the spaces at the start of a line.
   const headings: Array<{ level: number; id: string; text: string }> = []
   const codeBlocks: string[] = []
 
@@ -121,7 +97,6 @@ export function parsePage(html: string): Section[] {
     const el = node
     const tag = el.tagName
     if (NOT_CONTENT.has(tag) || hasClass(el, 'hash-link')) return ''
-    // The language label above a code block (the fence carries it), and call-to-action cards.
     if (hasClass(el, 'olake-code__lang') || (tag === 'aside' && hasClass(el, 'not-prose')))
       return ''
 
@@ -147,13 +122,11 @@ export function parsePage(html: string): Section[] {
       const items = el.childNodes.filter(
         (child): child is Element => isElement(child) && child.tagName === 'li'
       )
-      // Whatever a list item holds (paragraphs, a nested list) is indented under its bullet.
       return `\n\n${items.map((li) => `- ${tidy(children(li)).replace(/\n+/g, '\n\0>')}`).join('\n')}\n\n`
     }
     if (tag === 'table') {
       const rows = find(el, (e) => e.tagName === 'tr').map((tr) =>
         find(tr, (e) => e.tagName === 'th' || e.tagName === 'td').map((cell) =>
-          // A table row is one line, so a code block in a cell becomes inline code.
           oneLine(children(cell))
             .replace(
               /\0C(\d+)\0/g,
@@ -168,7 +141,6 @@ export function parsePage(html: string): Section[] {
       return `\n\n${lines.join('\n')}\n\n`
     }
     if (hasClass(el, 'tabs-container')) {
-      // `find` stops at each panel, so the tabs of a tab group nested in a panel stay with that group.
       const parts = find(el, (e) => ['tab', 'tabpanel'].includes(attr(e, 'role')))
       const labels = parts
         .filter((e) => attr(e, 'role') === 'tab')
@@ -197,7 +169,6 @@ export function parsePage(html: string): Section[] {
       heading = level === 2 || !h2 ? text : `${h2} > ${text}`
       anchor = id
     }
-    // A code block in a list item is indented under its bullet, like the rest of the item.
     const text = tidy(parts[i])
       .replaceAll('\0>', '  ')
       .replace(/(^ *(?:- )?)?\0C(\d+)\0/gm, (_, lead = '', n) =>

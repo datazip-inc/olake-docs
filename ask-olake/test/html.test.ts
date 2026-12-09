@@ -4,7 +4,6 @@ import { parsePage, type Section } from '../ingest/html.ts'
 
 const title = (s: Section) => (s.heading ? `${s.pageTitle} > ${s.heading}` : s.pageTitle)
 
-// A cut-down docs page in the shape Docusaurus writes it: minified, unquoted attributes.
 const DOC_PAGE = `<!doctype html><html><head><title data-rh=true>OLake Postgres Connector | OLake</title>
 <link data-rh=true rel=canonical href=https://olake.io/docs/connectors/postgres/ /></head><body>
 <nav class=navbar><a href=/>Home</a></nav>
@@ -129,7 +128,6 @@ test('drops sections that have a heading but no text', () => {
 })
 
 test('reads a page whose breadcrumb is only the home link and the page itself', () => {
-  // `<a href=/>` is an unquoted attribute, not a self-closing tag.
   const html = `<html><head><link rel=canonical href=https://olake.io/docs/install/ /></head><body><article>
 <nav><ul class=breadcrumbs><li class=breadcrumbs__item><a aria-label="Home page" href=/><svg></svg></a><li class=breadcrumbs__item><span>Install</span></ul></nav>
 <div class="theme-doc-markdown markdown"><header><h1>Install</h1></header><p>Run the image.</p></div></article></body></html>`

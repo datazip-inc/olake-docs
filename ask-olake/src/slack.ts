@@ -1,11 +1,3 @@
-// The Slack bot. It answers when it is mentioned in a channel and when it gets a direct message,
-// always in a thread, and a follow-up in that thread is answered with the thread as its context.
-// A thumbs up or thumbs down reaction on an answer is saved as a vote on it.
-//
-// Slack app setup: bot events `app_mention`, `message.im` and `reaction_added`, sent to
-// {this Worker}/slack/events, and the bot scopes app_mentions:read, chat:write, channels:history,
-// groups:history, im:history, reactions:read.
-
 import { answer } from './answer.ts'
 import { MAX_QUESTION_CHARS, readBody, whyNot, type Env } from './guard.ts'
 import { isSignatureOf } from './hmac.ts'
@@ -22,18 +14,14 @@ type Reaction = {
   item: { type: string; channel: string; ts: string }
 }
 
-// The names Slack gives the two thumbs, with any skin tone ("+1::skin-tone-3").
 const VOTES: Record<string, 1 | -1> = { '+1': 1, 'thumbsup': 1, '-1': -1, 'thumbsdown': -1 }
-/** An answer in the log is found again by where Slack put it. */
 const answerId = (channel: string, ts: string) => `slack:${channel}:${ts}`
 
 const MAX_TURN_CHARS = 2000
 
-/** Whether the request carries Slack's signature of its body, made with our signing secret. */
 async function isFromSlack(request: Request, body: string, secret: string): Promise<boolean> {
   const timestamp = request.headers.get('X-Slack-Request-Timestamp') ?? ''
   const signature = request.headers.get('X-Slack-Signature') ?? ''
-  // An old request may be a recorded one that is sent again.
   if (!(Math.abs(Date.now() / 1000 - Number(timestamp)) <= 300)) return false
   return (
     signature.startsWith('v0=') &&
@@ -41,9 +29,7 @@ async function isFromSlack(request: Request, body: string, secret: string): Prom
   )
 }
 
-/** Calls a method of Slack's Web API. Slack answers 200 with `ok: false` when it refuses. */
 async function slack(token: string, method: string, args: Record<string, unknown>): Promise<any> {
-  // Sent as a form, which every method accepts. A list or an object goes in as JSON.
   const form = new URLSearchParams()
   for (const [name, value] of Object.entries(args))
     form.set(name, typeof value === 'object' ? JSON.stringify(value) : String(value))
@@ -57,7 +43,6 @@ async function slack(token: string, method: string, args: Record<string, unknown
   return result
 }
 
-/** A Slack message as plain text: without mentions, with links as their label, and unescaped. */
 export const plain = (text = '') =>
   text
     .replace(/<@\w+>/g, '')
@@ -68,7 +53,6 @@ export const plain = (text = '') =>
     .replace(/&amp;/g, '&')
     .trim()
 
-/** The messages of a thread as turns: what people wrote, then what the bot answered. */
 export function threadTurns(messages: Message[], bot: string): Turn[] {
   const turns: Turn[] = []
   let question: string[] = []
@@ -92,7 +76,6 @@ async function reply(env: Env, event: Event, bot: string): Promise<void> {
     slack(token, 'chat.postMessage', {
       channel: event.channel,
       thread_ts,
-      // Slack renders the Markdown of the block. `text` is what a notification shows.
       text,
       blocks: [{ type: 'markdown', text }]
     })
@@ -114,7 +97,6 @@ async function reply(env: Env, event: Event, bot: string): Promise<void> {
     const spent = { cost: 0 }
     const result = await answer(
       env,
-      // A thread is not summarised: nothing is kept between requests, so only its last turns are used.
       { question, history: threadTurns(earlier, bot).slice(-SUMMARISE_ABOVE), summary: '' },
       { apiKey: env.OPENROUTER_API_KEY, spent }
     )
@@ -145,19 +127,15 @@ export async function slackEvents(
   )
     return new Response('Not from Slack.', { status: 401 })
   const payload = JSON.parse(body)
-  // Slack sends this once, when the URL is entered in the app's settings.
   if (payload.type === 'url_verification') return Response.json({ challenge: payload.challenge })
 
   const event: (Event & Reaction) | undefined = payload.event
   const bot: string = payload.authorizations?.[0]?.user_id ?? ''
-  // A thumb on one of the bot's messages. On any other message it matches no answer.
   const vote = event?.type === 'reaction_added' && VOTES[String(event.reaction).split(':')[0]]
   if (event && vote && event.item_user === bot && event.item?.type === 'message')
     ctx.waitUntil(saveVote(env.DB, answerId(event.item.channel, event.item.ts), vote, ''))
   const isQuestion =
     event?.type === 'app_mention' || (event?.type === 'message' && event.channel_type === 'im')
-  // Not answered: the bot's own messages, edits and joins (they have a subtype), and a retry,
-  // which repeats an event that is already being answered.
   if (
     event &&
     isQuestion &&
@@ -167,6 +145,5 @@ export async function slackEvents(
     !request.headers.has('X-Slack-Retry-Num')
   )
     ctx.waitUntil(reply(env, event, bot))
-  // Slack wants its answer within three seconds, so the reply is written after it.
   return new Response(null, { status: 200 })
 }

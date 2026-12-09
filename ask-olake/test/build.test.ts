@@ -108,7 +108,6 @@ test('writes the source code after everything else, with its vectors, and says w
     [2, 3, 1],
     'each vector moves with its chunk'
   )
-  // Without code, the first id of code is one past the last chunk.
   db.exec(toSql(chunks.slice(1), SCHEMA))
   assert.equal(db.prepare('SELECT code_from FROM index_info').get()!.code_from, 3)
 })
@@ -140,7 +139,6 @@ test('names the latest release of each product, from the release-notes pages', (
     '/docs/release/ingestion/overview/',
     '/docs/connectors/postgres/'
   ].map((path) => page(path))
-  // A page of several releases is found by its first one, and its title names the last.
   const range = page(
     '/docs/release/ingestion/v1.2.0/',
     'Versions / OLake Go (v1.2.0 - v1.2.3) > Fixes since v9.9.9'

@@ -16,7 +16,6 @@ test('keeps the first numbers of an embedding, as 8-bit integers of one length',
 })
 
 test('embeds every chunk with its title, in batches, and keeps the order', async () => {
-  // The fake model answers each text with a vector that points along the number in the text.
   const fetched = mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const { text } = JSON.parse(init.body as string) as { text: string[] }
     const data = text.map((t) => {

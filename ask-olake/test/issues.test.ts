@@ -37,7 +37,6 @@ test('writes an issue as its state and labels, the report, then the replies', ()
   assert.ok(section.text.endsWith('x\n\n**Reply:** Fixed in v0.12.0.\n\n**Reply:** Thanks!'))
   assert.ok(section.text.length < 3200, 'a long report is cut')
   assert.equal(issueSection('demo', issue(8, { body: null }), []).text, 'GitHub issue, open.')
-  // A log that is cut inside its code block: the block is closed, so the replies stay text.
   const cut = issueSection(
     'demo',
     issue(9, { body: `It fails:\n\`\`\`\n${'log line\n'.repeat(500)}\`\`\`` }),
@@ -76,7 +75,6 @@ test('reads every page of issues and replies, without pull requests and bot comm
           user: null
         }
       ])
-    // 100 issues on the first page, 2 on the second.
     return Response.json(
       page === 1
         ? Array.from({ length: 100 }, (_, i) => issue(i + 1, i === 1 ? { pull_request: {} } : {}))
@@ -104,7 +102,6 @@ test('fails the build when GitHub refuses, so a half-read index never goes live'
 
 test('tries again when GitHub cannot be reached, and gives up after four tries', async () => {
   mock.timers.enable({ apis: ['setTimeout'] })
-  // Lets the reader come to its next wait, then ends that wait.
   const untilSettled = async <T>(reading: Promise<T>) => {
     let settled = false
     const done = reading.finally(() => (settled = true))

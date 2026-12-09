@@ -1,6 +1,3 @@
-// Reads the issues of a repository from GitHub: what users reported, and what was answered.
-// They let the bot say whether a problem is known, and what fixed it.
-
 import type { Section } from './html.ts'
 
 type Issue = {
@@ -14,11 +11,9 @@ type Issue = {
 }
 type Comment = { issue_url: string; body: string | null; user: { type: string } | null }
 
-// A long log or stack trace is cut: its first lines are what a search matches.
 const MAX_BODY_CHARS = 3000
 const MAX_COMMENT_CHARS = 1500
 const MAX_COMMENTS = 6
-// HTML comments (issue templates are full of them), tags, and images.
 const NOT_TEXT = /<!--[\s\S]*?-->|<\/?[a-z][^>]*>|!\[[^\]]*\]\([^)]*\)/gi
 const clean = (text: string | null, limit: number) => {
   const cut = (text ?? '')
@@ -27,11 +22,9 @@ const clean = (text: string | null, limit: number) => {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, limit)
-  // A code block that the cut, or its writer, left open is closed: it would take in what follows.
   return (cut.match(/```/g)?.length ?? 0) % 2 ? `${cut}\n\`\`\`` : cut
 }
 
-/** One issue as a section: its state and labels, the report, then the replies. */
 export function issueSection(repo: string, issue: Issue, replies: string[]): Section {
   const labels = issue.labels.map((label) => label.name).join(', ')
   const parts = [
@@ -42,7 +35,6 @@ export function issueSection(repo: string, issue: Issue, replies: string[]): Sec
   return {
     pageUrl: issue.html_url,
     url: issue.html_url,
-    // The state is in the title, which every part of a long issue carries.
     pageTitle: `${repo} issue #${issue.number} (${issue.state}): ${issue.title}`,
     heading: '',
     text: parts.filter(Boolean).join('\n\n')
@@ -51,7 +43,6 @@ export function issueSection(repo: string, issue: Issue, replies: string[]): Sec
 
 const ATTEMPTS = 4
 
-/** Every page of a GitHub list. */
 async function all<T>(path: string, token?: string): Promise<T[]> {
   const items: T[] = []
   for (let page = 1; ; page++) {
@@ -61,7 +52,6 @@ async function all<T>(path: string, token?: string): Promise<T[]> {
   }
 }
 
-/** One answer of GitHub's API. A dropped connection or a busy server is tried again, a refusal is not. */
 async function get<T>(path: string, token?: string): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const response = await fetch(`https://api.github.com${path}`, {
@@ -79,11 +69,6 @@ async function get<T>(path: string, token?: string): Promise<T> {
   }
 }
 
-/**
- * The issues of a repository, open and closed, each with its replies. Pull requests are left
- * out (GitHub lists them as issues), and so are the comments of bots.
- * @param repo owner and name, as in "datazip-inc/olake-go"
- */
 export async function readIssues(repo: string, token?: string): Promise<Section[]> {
   const [issues, comments] = await Promise.all([
     all<Issue>(`/repos/${repo}/issues?state=all`, token),

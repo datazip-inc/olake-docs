@@ -12,7 +12,7 @@ const section = (heading: string, text: string, pageUrl = PAGE): Section => ({
   text
 })
 const words = (n: number, word = 'lorem') => Array.from({ length: n }, () => word).join(' ')
-const medium = words(60) // 359 characters: above MIN_CHARS, far below MAX_CHARS
+const medium = words(60)
 
 test('one chunk per section, with the heading in the title and the anchor in the URL', () => {
   const chunks = chunkSections([section('', medium), section('Setup', medium)])
@@ -63,7 +63,6 @@ test('a long section is split at paragraph breaks into numbered parts within the
     chunks.map((_, i) => (i ? `Page A > Long (part ${i + 1})` : 'Page A > Long'))
   )
   assert.ok(chunks.every((c) => c.url === `${PAGE}#long`))
-  // nothing lost, nothing duplicated, every paragraph whole
   assert.equal(chunks.map((c) => c.text).join('\n\n'), paragraphs.join('\n\n'))
 })
 

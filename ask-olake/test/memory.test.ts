@@ -44,7 +44,6 @@ test('rewrites a follow-up from the summary and the earlier turns', async () => 
 
 test('keeps a question that stands alone as asked, when the model says so or fails', async () => {
   mock.method(globalThis, 'fetch', async () => modelReply(['SAME']))
-  // "that", "there" and "it" in a full question point at nothing said earlier.
   for (const question of [
     'What is the state file?',
     'pg wal_level?',
@@ -79,7 +78,6 @@ test('searches a follow-up that points back with the question before it, when th
     await standalone('and for MySQL?', turns(2), '', call),
     `and for MySQL? (about: ${before})`
   )
-  // With only a summary there is no earlier question to add.
   assert.equal(
     await standalone('and for MySQL?', [], 'The user set up CDC.', call),
     'and for MySQL?'

@@ -1,5 +1,3 @@
-// Signatures made with a shared secret (HMAC-SHA256, as hex).
-
 const bytes = (text: string) => new TextEncoder().encode(text)
 const key = (secret: string) =>
   crypto.subtle.importKey('raw', bytes(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
@@ -14,7 +12,6 @@ export async function sign(secret: string, text: string): Promise<string> {
   )
 }
 
-/** Whether `signature` is the signature of `text`. The comparison takes the same time either way. */
 export async function isSignatureOf(
   secret: string,
   text: string,

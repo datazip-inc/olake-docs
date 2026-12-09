@@ -1,13 +1,7 @@
-// An MCP server, so that coding agents (Cursor, VS Code and others) can search the OLake docs.
-// It has one tool and makes no model call: the agent gets the sections that match its query and
-// writes its own answer. The transport is MCP's "streamable HTTP" without sessions: every request
-// is one JSON-RPC message and gets one JSON answer.
-
 import { MAX_QUESTION_CHARS, parse, readBody, type Env } from './guard.ts'
 import { redactSecrets } from './redact.ts'
 import { search } from './search.ts'
 
-// The protocol versions this server has been written against. The newest is last.
 const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18']
 const RESULTS = 6
 
@@ -41,7 +35,6 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
     answer({ error: { code, message: text } }, status)
   if (!message || Array.isArray(message) || typeof message.method !== 'string')
     return refuse(-32600, 'Send one JSON-RPC request.', 400)
-  // A message without an id is a notification ("initialized", "cancelled"): nothing to answer.
   if (message.id === undefined) return new Response(null, { status: 202 })
 
   switch (message.method) {
@@ -68,8 +61,6 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       const visitor = request.headers.get('CF-Connecting-IP') ?? 'unknown'
       if (!(await env.RATE_LIMIT.limit({ key: `mcp:${visitor}` })).success)
         return said('Too many searches. Wait a minute and try again.', true)
-      // The tool gives out what it finds as it is, so the source code is left out of its search:
-      // the code is for working out an answer, not for showing.
       const hits = await search(env, redactSecrets(query.slice(0, MAX_QUESTION_CHARS)), {
         limit: RESULTS,
         bestPage: 0,

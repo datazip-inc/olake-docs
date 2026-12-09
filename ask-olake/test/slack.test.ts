@@ -25,7 +25,6 @@ const newEnv = (limit = async (_: { key: string }) => ({ success: true })) => ({
 })
 let env: Env & { DB: ReturnType<typeof testDb> } = newEnv()
 
-/** Sends a payload to the Worker the way Slack does, and waits for the reply written after the response. */
 async function deliver(
   payload: unknown,
   { secret = SECRET, age = 0, headers = {} as Record<string, string> } = {}
@@ -58,7 +57,6 @@ const event = (fields: Record<string, unknown>) => ({
   event: { type: 'app_mention', user: 'U1', channel: 'C1', ts: '100.1', ...fields }
 })
 
-/** Fakes OpenRouter and Slack's Web API. Returns what was sent to each Slack method. */
 function fakeServices(thread: unknown[] = []) {
   const slack: Array<{ method: string; args: Record<string, string>; token: string }> = []
   const fetched = mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -148,7 +146,6 @@ test('answers a follow-up in a thread with the thread as its context', async () 
   )
   assert.deepEqual(slack[0].args, { channel: 'C1', ts: '100.1', latest: '100.4', limit: '50' })
   assert.equal(slack[1].args.thread_ts, '100.1')
-  // The calls, in order: the thread, the rewrite, the answer, the post.
   assert.match(
     sentTo(fetched, 1).messages[1].content,
     /User: how do I set up postgres cdc\?\nAssistant: Set `wal_level`\./

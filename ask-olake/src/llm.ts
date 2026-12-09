@@ -1,9 +1,4 @@
-// Calls chat models through OpenRouter.
-
 const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
-// In order of preference. OpenRouter moves to the next model when one is down. A name it no
-// longer knows, or a model that refuses `reasoning: none`, makes it refuse the whole list,
-// wherever that model stands in it: the models are then asked one by one.
 export const MODELS = [
   'deepseek/deepseek-v4.1-flash',
   'google/gemini-2.5-flash-lite',
@@ -16,11 +11,9 @@ export type Call = {
   apiKey: string
   maxTokens?: number
   signal?: AbortSignal
-  /** Adds up what the calls of one request cost, in US dollars. */
   spent?: { cost: number }
 }
 
-/** Yields the reply piece by piece, as the model writes it. */
 export async function* streamChat(messages: Message[], call: Call): AsyncGenerator<string> {
   const ask = (models: string[]) =>
     fetch(ENDPOINT, {
@@ -32,8 +25,6 @@ export async function* streamChat(messages: Message[], call: Call): AsyncGenerat
         stream: true,
         max_tokens: call.maxTokens ?? 1200,
         temperature: 0.2,
-        // The answer is read from the sources, not worked out. Hidden reasoning would only add
-        // seconds and cost, and it counts against max_tokens.
         reasoning: { effort: 'none' },
         usage: { include: true }
       }),
@@ -54,7 +45,6 @@ export async function* streamChat(messages: Message[], call: Call): AsyncGenerat
     const lines = (buffer + value).split('\n')
     buffer = lines.pop() ?? ''
     for (const line of lines) {
-      // Other lines are blank or keep-alive comments.
       if (!line.startsWith('data: ') || line === 'data: [DONE]') continue
       const chunk = JSON.parse(line.slice(6))
       if (chunk.error) throw new Error(`OpenRouter: ${chunk.error.message}`)
@@ -65,7 +55,6 @@ export async function* streamChat(messages: Message[], call: Call): AsyncGenerat
   }
 }
 
-/** The whole reply at once. */
 export async function chat(messages: Message[], call: Call): Promise<string> {
   let reply = ''
   for await (const piece of streamChat(messages, call)) reply += piece

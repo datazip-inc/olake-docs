@@ -144,7 +144,6 @@ test('adds source code after the docs, and never in place of them', async () => 
     { url: `${DOCS}/postgres/#slots`, title: 'Postgres', text: 'A replication slot keeps WAL.' },
     { url: `${DOCS}/mysql/#binlog`, title: 'MySQL', text: 'The binlog.' },
     {
-      // Notes kept beside the code count as code, whatever their link looks like.
       url: 'https://github.com/datazip-inc/olake-fusion/blob/HEAD/ams/src/README.md#queue',
       title: 'olake-fusion source code / ams/src/README.md > Queue',
       text: 'The binlog queue hands out tasks.'
@@ -169,7 +168,6 @@ test('adds source code after the docs, and never in place of them', async () => 
   )
 })
 
-// A vector that points along one axis, and the AI binding that embeds every question as `axis`.
 const along = (axis: number) => Int8Array.from({ length: DIMS }, (_, k) => (k === axis ? 127 : 0))
 const ai = (axis: number) =>
   ({
@@ -192,9 +190,7 @@ test('adds the chunks closest in meaning to the ones that match by keyword', asy
   const urls = async (AI?: Ai) =>
     (await search({ DB: withVectors, AI }, 'how do I enable the binlog?')).map((hit) => hit.url)
   assert.deepEqual(await urls(), [`${DOCS}/mysql/`], 'by keyword alone')
-  // The question means what the Kafka chunk means, which shares no word with it.
   assert.deepEqual(await urls(ai(2)), [`${DOCS}/mysql/`, `${DOCS}/kafka/`, `${DOCS}/slots/`])
-  // Found by both searches: first, however many others there are.
   assert.equal((await urls(ai(0)))[0], `${DOCS}/mysql/`)
 })
 

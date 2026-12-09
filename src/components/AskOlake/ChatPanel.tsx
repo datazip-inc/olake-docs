@@ -1,6 +1,3 @@
-// Ask OLake: the chat panel. Loaded on demand by index.tsx.
-// The conversation and the calls to the backend live in useAskOlake.ts.
-
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Highlight, themes } from 'prism-react-renderer'
@@ -30,12 +27,7 @@ import {
   PiChatCircle
 } from 'react-icons/pi'
 import { useAskOlake, type Source } from './useAskOlake'
-// Shared with the backend, which masks credentials a second time.
 import { redactSecrets } from '../../../ask-olake/src/redact'
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
 
 const SUGGESTIONS = [
   'How do I set up Postgres CDC on Amazon RDS?',
@@ -55,7 +47,6 @@ const FEEDBACK_REASONS = [
 
 const MAX_QUESTION_CHARS = 4000
 
-// The icons under an answer: copy, helpful, not helpful.
 const ANSWER_BUTTON =
   'flex h-[24px] w-[24px] items-center justify-center rounded-[5px] border-0 bg-transparent ' +
   'hover:bg-olake-surface'
@@ -64,7 +55,6 @@ const HEADER_BUTTON =
   'flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[6px] border-0 ' +
   'bg-transparent text-olake-muted hover:bg-olake-surface hover:text-olake-ink'
 
-/** When a saved conversation was last used, in a few words. */
 function ago(time: number): string {
   const minutes = Math.round((Date.now() - time) / 60000)
   if (minutes < 1) return 'just now'
@@ -73,12 +63,7 @@ function ago(time: number): string {
   return new Date(time).toLocaleDateString()
 }
 
-// Every icon in the panel sits next to visible text or inside a labelled button.
 const DECORATIVE_ICONS = { attr: { 'aria-hidden': true } }
-
-// ---------------------------------------------------------------------------
-// Source type, inferred from the source URL
-// ---------------------------------------------------------------------------
 
 const SOURCE_TYPES: Array<{ pattern: RegExp; label: string; icon: typeof PiBookOpen }> = [
   { pattern: /olake\.io\/docs\//, label: 'Docs', icon: PiBookOpen },
@@ -93,10 +78,6 @@ function sourceType(url: string): { label: string; icon: typeof PiBookOpen } {
   return SOURCE_TYPES.find(({ pattern }) => pattern.test(url)) ?? { label: 'Link', icon: PiLink }
 }
 
-// ---------------------------------------------------------------------------
-// Markdown rendering
-// ---------------------------------------------------------------------------
-
 const LANG_ALIASES: Record<string, string> = {
   js: 'javascript',
   ts: 'typescript',
@@ -110,8 +91,6 @@ const LANG_ALIASES: Record<string, string> = {
   dockerfile: 'docker'
 }
 
-// The panel is mounted in Root, outside the theme's colour-mode provider, so the current theme
-// is read from the <html data-theme> attribute that Docusaurus keeps up to date.
 function useSiteTheme(): 'light' | 'dark' {
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   useEffect(() => {
@@ -181,8 +160,6 @@ function CodeSnippet({ lang, code }: { lang: string; code: string }) {
   )
 }
 
-// react-markdown passes the syntax-tree `node` to every component. It is dropped here so it
-// does not end up as an attribute on the DOM element.
 const MARKDOWN_COMPONENTS = {
   p: ({ children, node: _node, ...props }: any) => (
     <p className='m-0 mb-[6px] leading-[1.55]' {...props}>
@@ -246,7 +223,6 @@ const MARKDOWN_COMPONENTS = {
       {children}
     </h4>
   ),
-  // Infima makes tables display:block, which stops w-full from stretching the columns.
   table: ({ children, node: _node, ...props }: any) => (
     <div className='my-[8px] overflow-x-auto rounded-[8px] border border-solid border-olake-line'>
       <table className='m-0 table w-full border-collapse text-[12.5px]' {...props}>
@@ -278,10 +254,6 @@ function MarkdownContent({ text }: { text: string }) {
   )
 }
 
-// ---------------------------------------------------------------------------
-// Sizing
-// ---------------------------------------------------------------------------
-
 const DEFAULT_SIZE = { w: 400, h: 560 }
 const EXPANDED_SIZE = { w: 720, h: 720 }
 const MIN_SIZE = { w: 320, h: 360 }
@@ -295,10 +267,6 @@ function clampSize(w: number, h: number) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Pieces of a message
-// ---------------------------------------------------------------------------
-
 const ASSISTANT_BUBBLE =
   'flex flex-col gap-[8px] rounded-[12px] px-[14px] py-[10px] text-[13.5px] self-start border ' +
   'border-solid border-olake-line bg-olake-surface-alt max-w-[92%]'
@@ -309,7 +277,6 @@ const CHIP_LINK =
   'hover:border-olake-blue hover:text-olake-blue'
 
 function SourceChips({ sources }: { sources: Source[] }) {
-  // Only web links: a source URL is never trusted as anything else.
   const links = sources.filter((source) => /^https?:\/\//i.test(source.url))
   if (!links.length) return null
   return (
@@ -337,7 +304,6 @@ function SourceChips({ sources }: { sources: Source[] }) {
 }
 
 function EscalationLinks({ question }: { question: string }) {
-  // Cut to keep the link well under GitHub's URL length limit.
   const issueUrl =
     'https://github.com/datazip-inc/olake-go/issues/new?title=' +
     encodeURIComponent(question.slice(0, 120) || 'Question') +
@@ -366,18 +332,12 @@ function EscalationLinks({ question }: { question: string }) {
   )
 }
 
-// ---------------------------------------------------------------------------
-// Panel
-// ---------------------------------------------------------------------------
-
 type ChatPanelProps = {
   apiUrl: string
-  /** The site key of the Turnstile captcha. Empty when the site has none. */
   captchaSiteKey: string
   isOpen: boolean
   isMobile: boolean
   onClose: () => void
-  /** A question handed over by `window.AskOLake.ask()`. */
   pendingQuestion: string | null
   onPendingQuestionHandled: () => void
 }
@@ -391,13 +351,11 @@ function Panel({
   pendingQuestion,
   onPendingQuestionHandled
 }: ChatPanelProps) {
-  // Opened with a question from the page: start a new conversation, do not continue the old one.
   const [restore] = useState(!pendingQuestion)
   const { turns, isLoading, error, ask, stop, vote, conversations, newChat, open, remove } =
     useAskOlake(apiUrl, restore, captchaSiteKey)
 
   const [question, setQuestion] = useState('')
-  // The list of saved conversations, shown in place of the messages.
   const [showHistory, setShowHistory] = useState(false)
   const [feedbackOpenFor, setFeedbackOpenFor] = useState<string | null>(null)
   const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
@@ -410,8 +368,6 @@ function Panel({
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // Follow new text only while the reader is at the bottom, so scrolling up to read is not undone
-  // by the next streamed words. A new question always jumps to the bottom.
   const stickToBottom = useRef(true)
   const turnCount = useRef(0)
   const onLogScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -445,11 +401,8 @@ function Panel({
 
   useEffect(() => {
     if (pendingQuestion && sendQuestion(pendingQuestion)) onPendingQuestionHandled()
-    // sendQuestion is recreated on every render; isLoading is what decides when to retry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingQuestion, isLoading])
 
-  /** Shows a saved conversation, or starts a new one. The one on screen stays saved. */
   const switchTo = (conversationId?: string) => {
     if (conversationId) open(conversationId)
     else newChat()
@@ -461,7 +414,6 @@ function Panel({
   }
 
   const copyAnswer = (text: string, id: string) => {
-    // Drop the ``` fence lines so pasted code is runnable as is.
     const stripped = text.replace(/```[^\n]*\n[\s\S]*?```/g, (match) =>
       match.split('\n').slice(1, -1).join('\n')
     )
@@ -533,7 +485,6 @@ function Panel({
             'shadow-[var(--olake-shadow-menu)] transition-shadow'
       }
     >
-      {/* Resize gripper (desktop only) */}
       {!isMobile && (
         <button
           type='button'
@@ -557,7 +508,6 @@ function Panel({
         </button>
       )}
 
-      {/* Header */}
       <div className='flex shrink-0 items-center justify-between border-0 border-b border-solid border-olake-line bg-olake-surface-alt py-[10px] pr-[14px] pl-[26px]'>
         <div className='flex items-center gap-[6px]'>
           <PiSparkle className='text-olake-blue' size={16} />
@@ -595,7 +545,6 @@ function Panel({
         </div>
       </div>
 
-      {/* Saved conversations */}
       {showHistory && (
         <div className='flex-1 overflow-y-auto px-[16px] py-[14px]'>
           <p className='m-0 mb-[10px] text-[12px] text-olake-muted'>
@@ -634,7 +583,6 @@ function Panel({
         </div>
       )}
 
-      {/* Message log. aria-busy holds screen readers back until an answer is complete. */}
       <div
         ref={scrollRef}
         onScroll={onLogScroll}
@@ -643,7 +591,6 @@ function Panel({
         className={clsx('flex-1 overflow-y-auto px-[16px] py-[14px]', showHistory && 'hidden')}
       >
         <div className='flex flex-col gap-[14px]'>
-          {/* Welcome message, with suggested questions until the first one is asked */}
           <div className={clsx(ASSISTANT_BUBBLE, 'text-olake-text')}>
             <MarkdownContent text={WELCOME} />
             {turns.length === 0 && (
@@ -677,12 +624,10 @@ function Panel({
 
                   {turn.id && <SourceChips sources={turn.sources} />}
 
-                  {/* Where to go next when the docs did not have the answer */}
                   {turn.uncertain && i === turns.length - 1 && (
                     <EscalationLinks question={turn.question} />
                   )}
 
-                  {/* Copy and vote, as icons. A vote stays lit and cannot be changed. */}
                   {turn.id && (
                     <div className='-mb-[2px] -ml-[4px] flex items-center gap-[2px]'>
                       <button
@@ -777,7 +722,6 @@ function Panel({
           {error && !isLoading && (
             <div className={clsx(ASSISTANT_BUBBLE, 'flex items-start gap-[8px] text-olake-danger')}>
               <p className='m-0 flex-1 leading-[1.5]'>{error}</p>
-              {/* The question that failed is asked again, without typing it a second time. */}
               {failedQuestion && (
                 <button
                   type='button'
@@ -794,7 +738,6 @@ function Panel({
         </div>
       </div>
 
-      {/* Form */}
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -803,7 +746,6 @@ function Panel({
         className='flex shrink-0 flex-col border-0 border-t border-solid border-olake-line'
       >
         <div className='flex items-center gap-[8px] p-[12px]'>
-          {/* readOnly, not disabled, while an answer is written: the input keeps keyboard focus. */}
           <input
             ref={inputRef}
             type='text'

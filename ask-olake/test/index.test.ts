@@ -12,7 +12,6 @@ const CHUNKS = [
   },
   { url: 'https://olake.io/docs/mysql/#cdc', title: 'MySQL > CDC', text: 'Enable the binlog.' }
 ]
-/** A fresh Worker environment: its own index and log, and a rate limit that lets everything through. */
 const newEnv = (limit = async (_: { key: string }) => ({ success: true })) => ({
   DB: testDb(CHUNKS),
   RATE_LIMIT: { limit } as unknown as RateLimit,
@@ -24,7 +23,6 @@ let env: Env & { DB: ReturnType<typeof testDb> } = newEnv()
 const logged = () =>
   env.DB.sqlite.prepare('SELECT * FROM questions ORDER BY at').all() as Array<Record<string, any>>
 
-/** Calls the Worker and waits for the work it does after it has started to answer. */
 async function call(request: Request) {
   const pending: Promise<unknown>[] = []
   const ctx = {
@@ -207,7 +205,6 @@ test('holds one visitor to 10 questions a minute, 50 an hour, 500 a day and 1,00
   const question = { question: 'postgres cdc' }
   const [who] = (await ask(question), env.DB.sqlite.prepare('SELECT who FROM asked').all())
   assert.match(String(who.who), /^[0-9a-f]{32}$/, 'the address is stored as a hash only')
-  /** Questions this visitor asked earlier, the newest `ago` seconds back. */
   const earlier = (count: number, ago: number) =>
     env.DB.sqlite.exec(
       `INSERT INTO asked (who, at) SELECT '${who.who}', unixepoch() - ${ago} - value FROM json_each('[${Array.from({ length: count }, (_, i) => i)}]')`
@@ -217,7 +214,6 @@ test('holds one visitor to 10 questions a minute, 50 an hour, 500 a day and 1,00
     assert.equal(refused.response.status, 429)
     return JSON.parse(refused.text).error.message
   }
-  // Ten at once, with one already asked: nine are answered.
   const burst = await Promise.all(Array.from({ length: 10 }, () => ask(question)))
   assert.equal(burst.filter(({ response }) => response.status === 200).length, 9)
   assert.match(await refusal(), /limit of 10 questions per minute/)
@@ -367,7 +363,6 @@ test('summarises a long conversation and tells the browser how many turns that c
 test('refuses a request that is too large to be a question', async () => {
   const { response } = await ask({ question: 'postgres' }, { 'Content-Length': '100001' })
   assert.equal(response.status, 413)
-  // Sent in pieces, with no length given: the bytes are counted, and the rest is not read.
   let pieces = 0
   const endless = new ReadableStream<Uint8Array>({
     pull(controller) {
@@ -410,7 +405,6 @@ test('with a captcha set up, answers only a visitor who holds a pass of their ow
   assert.equal(siteverify[1], 'secret=turnstile-secret&response=good-token&remoteip=203.0.113.7')
 
   assert.equal((await ask({ question: 'postgres cdc', pass })).response.status, 200)
-  // The pass of one address is no use from another, nor is a changed or a run-out one.
   const elsewhere = await ask(
     { question: 'postgres cdc', pass },
     { 'CF-Connecting-IP': '198.51.100.9' }
