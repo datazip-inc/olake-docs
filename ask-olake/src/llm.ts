@@ -1,8 +1,9 @@
 // Calls chat models through OpenRouter.
 
 const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
-// In order of preference. OpenRouter moves to the next model when one is down. Every model here
-// must accept `reasoning: none`: a model that refuses it fails the request instead of being skipped.
+// In order of preference. OpenRouter moves to the next model when one is down. A name it no
+// longer knows, or a model that refuses `reasoning: none`, makes it refuse the whole list,
+// wherever that model stands in it: the models are then asked one by one.
 export const MODELS = [
   'deepseek/deepseek-v4.1-flash',
   'google/gemini-2.5-flash-lite',
@@ -21,22 +22,29 @@ export type Call = {
 
 /** Yields the reply piece by piece, as the model writes it. */
 export async function* streamChat(messages: Message[], call: Call): AsyncGenerator<string> {
-  const response = await fetch(ENDPOINT, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${call.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      models: MODELS,
-      messages,
-      stream: true,
-      max_tokens: call.maxTokens ?? 1200,
-      temperature: 0.2,
-      // The answer is read from the sources, not worked out. Hidden reasoning would only add
-      // seconds and cost, and it counts against max_tokens.
-      reasoning: { effort: 'none' },
-      usage: { include: true }
-    }),
-    signal: call.signal
-  })
+  const ask = (models: string[]) =>
+    fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${call.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        models,
+        messages,
+        stream: true,
+        max_tokens: call.maxTokens ?? 1200,
+        temperature: 0.2,
+        // The answer is read from the sources, not worked out. Hidden reasoning would only add
+        // seconds and cost, and it counts against max_tokens.
+        reasoning: { effort: 'none' },
+        usage: { include: true }
+      }),
+      signal: call.signal
+    })
+  let response = await ask(MODELS)
+  for (const model of response.status === 400 ? MODELS : []) {
+    await response.body?.cancel()
+    response = await ask([model])
+    if (response.ok) break
+  }
   if (!response.ok || !response.body) throw new Error(`OpenRouter answered ${response.status}`)
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
