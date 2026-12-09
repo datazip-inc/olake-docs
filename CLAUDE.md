@@ -27,6 +27,18 @@ Details: [OLake Go](https://github.com/datazip-inc/olake/blob/master/AGENTS.md),
 [OLake UI](https://github.com/datazip-inc/olake-ui/blob/master/AGENTS.md). Agent skills that do this
 for you: https://github.com/datazip-inc/ai-skills
 
+## OLake agent skills
+
+When a user asks you to set up, sync, deploy, configure or troubleshoot OLake, use the OLake agent skills
+(https://github.com/datazip-inc/ai-skills). Installed skills (`olake-protocol` in your agent, or a clone
+at `~/.olake/ai-skills`) are used without asking. If they are missing: for a setup or troubleshooting
+task, clone them with `git clone --depth 1 https://github.com/datazip-inc/ai-skills ~/.olake/ai-skills`;
+for a minor question, answer it, then ask once per session whether to install them. If the user says
+no, do not ask again or install them in that session.
+
+Every docs page opens with the note in `docs/shared/AIAgentNote.mdx`, rendered by
+`src/theme/DocVersionBanner`. Change what the docs tell agents there, not on single pages.
+
 ## Vendor claims in `/compare` and `/learn` posts
 
 - Every price, plan, limit or licence claim that comes from a vendor's page links that page and ends with `(checked Oct 2026)` (three-letter month and year of the check) right after the link. Under tables with unlinked cells, a `Sources: ... (checked Oct 2026)` line does the same job. See `SOP.md` section 5.7.

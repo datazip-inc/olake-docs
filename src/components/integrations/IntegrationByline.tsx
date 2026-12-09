@@ -1,7 +1,6 @@
 import React from 'react'
 import Link from '@docusaurus/Link'
 import { useIntegration } from './useIntegration'
-import AIAgentNote from '@site/docs/shared/AIAgentNote.mdx'
 
 function formatDate(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`)
@@ -17,6 +16,7 @@ function formatDate(iso: string): string {
 export default function IntegrationByline() {
   const { author, frontMatter } = useIntegration()
   const tested = frontMatter.tested
+  if (!author && !tested) return null
   const name = author ? (
     author.page ? (
       <Link to={author.page} className='font-medium text-olake-ink no-underline hover:underline'>
@@ -26,17 +26,11 @@ export default function IntegrationByline() {
       <span className='font-medium text-olake-ink'>{author.name}</span>
     )
   ) : null
-  // the AI agent note rides on the byline so it sits near the top of every integration page
   return (
-    <>
-      {author || tested ? (
-        <p className='olake-integration-byline mb-[20px] mt-[-4px] text-[14px] leading-[1.5] text-olake-muted'>
-          {name ? <>By {name}</> : null}
-          {name && tested ? <span aria-hidden='true'> &middot; </span> : null}
-          {tested ? <>Updated {formatDate(tested.date)}</> : null}
-        </p>
-      ) : null}
-      <AIAgentNote />
-    </>
+    <p className='olake-integration-byline mb-[20px] mt-[-4px] text-[14px] leading-[1.5] text-olake-muted'>
+      {name ? <>By {name}</> : null}
+      {name && tested ? <span aria-hidden='true'> &middot; </span> : null}
+      {tested ? <>Updated {formatDate(tested.date)}</> : null}
+    </p>
   )
 }
