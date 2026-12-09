@@ -128,42 +128,8 @@ const config = {
         // 166KB script stays off the critical path. Re-enabling this would double-load it.
         gtag: undefined,
 
-        sitemap: {
-          lastmod: 'date',
-          // changefreq/priority are ignored by Google, so they are left at the plugin defaults.
-          // The patterns must be prefixed with /** because tags, authors and archive pages live
-          // under each blog instance (/blog/tags, /customer-stories/tags, /learn/tags, /compare/tags, ...).
-          ignorePatterns: [
-            '/**/tags/**',
-            '/**/authors/**',
-            // Blog archive pages only. A broader /**/archive/** would also hide /docs/archive/.
-            '/blog/archive/**',
-            '/customer-stories/archive/**',
-            '/learn/archive/**',
-            '/compare/archive/**',
-            '/search/**',
-            '/docs/shared/**',
-            '/webinar/**-confirmation/**',
-            // Redirect-only pages (they forward to an external URL, so they cannot be client redirects)
-            '/slack',
-            '/slack/',
-            '/slack-archive',
-            '/slack-archive/'
-          ],
-          filename: 'sitemap.xml',
-          createSitemapItems: async (params) => {
-            const { defaultCreateSitemapItems, ...rest } = params
-            const items = await defaultCreateSitemapItems(rest)
-            // Skip paginated listings (/page/2, /authors/akshay/authors/2) and the redirect-only
-            // roadmap stub (it forwards to GitHub, so it cannot be a client redirect)
-            return items.filter(
-              (item) =>
-                !item.url.includes('/page/') &&
-                !/\/authors\/[^/]+\/authors\/\d+/.test(item.url) &&
-                !/\/docs\/roadmap\/?$/.test(item.url)
-            )
-          }
-        }
+        // Publish static/sitemap.xml; refresh that snapshot when site URLs change.
+        sitemap: false
       })
       //  satisfies Preset.Options,
     ]
