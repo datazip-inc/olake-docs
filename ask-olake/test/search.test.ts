@@ -67,11 +67,30 @@ test('finds the chunks that match, best first, and nothing for a question with n
 
 test('limits the chunks of one page, and keeps one copy of a repeated text', async () => {
   const question = 'postgres replication slot wal_level'
-  const urls = (await search({ DB: db }, question, { perPage: 1 })).map((hit) => hit.url)
+  const urls = (await search({ DB: db }, question, { perPage: 1, bestPage: 0 })).map(
+    (hit) => hit.url
+  )
   assert.equal(urls.filter((url) => url.startsWith(`${DOCS}/postgres/`)).length, 1)
   assert.ok(!urls.includes(`${DOCS}/pg-to-x/#prepare`), 'the same text as the Postgres CDC chunk')
   const all = (await search({ DB: db }, question)).map((hit) => hit.url)
   assert.ok(all.includes(`${DOCS}/postgres/#cdc`) && all.includes(`${DOCS}/postgres/#slots`))
+})
+
+test('gives more of the page that matches best, after the other pages', async () => {
+  const guide = `${DOCS}/postgres/setup/rds/`
+  const steps = testDb([
+    { url: guide, title: 'RDS setup', text: 'Set up CDC on RDS in five steps.' },
+    ...['parameter group', 'reboot', 'user', 'publication', 'slot'].map((step, n) => ({
+      url: `${guide}#${n + 1}`,
+      title: `RDS setup > ${step}`,
+      text: `RDS setup, step ${n + 1}: the ${step}.`
+    })),
+    { url: `${DOCS}/mysql/#rds`, title: 'MySQL', text: 'On RDS, MySQL needs the binlog.' }
+  ])
+  const pages = async (options = {}) =>
+    (await search({ DB: steps }, 'rds setup', options)).map((hit) => hit.url.split('#')[0])
+  assert.deepEqual(await pages(), [guide, guide, guide, `${DOCS}/mysql/`, guide, guide])
+  assert.deepEqual(await pages({ bestPage: 0 }), [guide, guide, guide, `${DOCS}/mysql/`])
 })
 
 test('ranks the docs above a blog post that matches better', async () => {
@@ -79,7 +98,7 @@ test('ranks the docs above a blog post that matches better', async () => {
   assert.equal(plain[0].url, 'https://olake.io/blog/slots/')
   const weighted = await search({ DB: db }, 'replication slot', { blogWeight: 0.3 })
   assert.equal(weighted[0].url, `${DOCS}/postgres/#slots`)
-  assert.equal((await search({ DB: db }, 'replication slot', { limit: 1 })).length, 1)
+  assert.equal((await search({ DB: db }, 'replication slot', { limit: 1, bestPage: 0 })).length, 1)
 })
 
 test('counts the "X to Y" pages of one source as one page, and ranks an issue below the docs', async () => {

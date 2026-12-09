@@ -14,6 +14,12 @@ export type Options = {
    * only one, the model gets a page's introduction without the section that holds the steps.
    */
   perPage: number
+  /**
+   * The page of the best match gives this many more of its chunks, after those of the other
+   * pages. A setup guide is one long page of steps, and the step that matters can be its fourth
+   * best match.
+   */
+  bestPage: number
   /** Score factor for a blog-style page (blog, compare, learn, customer stories) and for a repository file. The docs are 1. */
   blogWeight: number
   repoWeight: number
@@ -39,6 +45,7 @@ export const DEFAULTS: Options = {
   limit: 12,
   titleWeight: 3,
   perPage: 3,
+  bestPage: 2,
   blogWeight: 0.6,
   repoWeight: 0.8,
   issueWeight: 0.6,
@@ -150,6 +157,7 @@ export async function search(
     limit,
     titleWeight,
     perPage,
+    bestPage,
     blogWeight,
     repoWeight,
     issueWeight,
@@ -249,5 +257,11 @@ export async function search(
     pages.set(page, count + 1)
     return true
   }
-  return [...hits.filter(distinct).slice(0, limit), ...code.filter(distinct).slice(0, codeLimit)]
+  const picked = hits.filter(distinct).slice(0, limit)
+  const first = picked[0] && pageOf(picked[0].url)
+  const seen = new Set(picked.map((hit) => hit.text))
+  const more = hits
+    .filter((hit) => pageOf(hit.url) === first && !seen.has(hit.text) && seen.add(hit.text))
+    .slice(0, bestPage)
+  return [...picked, ...more, ...code.filter(distinct).slice(0, codeLimit)]
 }
