@@ -1,4 +1,4 @@
-import type { Env } from './guard.ts'
+import { network, type Env } from './guard.ts'
 import { isSignatureOf, sign } from './hmac.ts'
 
 const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
@@ -13,12 +13,12 @@ export async function passFor(env: Env, token: unknown, visitor: string): Promis
   const { success } = (await response.json()) as { success: boolean }
   if (!success) return null
   const expires = Math.floor(Date.now() / 1000) + PASS_SECONDS
-  return `${expires}.${await sign(env.TURNSTILE_SECRET, `${expires}:${visitor}`)}`
+  return `${expires}.${await sign(env.TURNSTILE_SECRET, `${expires}:${network(visitor)}`)}`
 }
 
 export async function hasPass(env: Env, pass: unknown, visitor: string): Promise<boolean> {
   if (!env.TURNSTILE_SECRET) return true
   const [expires, signature] = typeof pass === 'string' ? pass.split('.') : []
   if (!(Number(expires) > Date.now() / 1000) || !signature) return false
-  return isSignatureOf(env.TURNSTILE_SECRET, `${expires}:${visitor}`, signature)
+  return isSignatureOf(env.TURNSTILE_SECRET, `${expires}:${network(visitor)}`, signature)
 }

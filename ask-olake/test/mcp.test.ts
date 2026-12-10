@@ -11,11 +11,11 @@ const newEnv = (limit = async (_: { key: string }) => ({ success: true })) =>
     ]),
     RATE_LIMIT: { limit }
   }) as unknown as Env
-const send = async (message: unknown, env = newEnv()) => {
+const send = async (message: unknown, env = newEnv(), address = '203.0.113.7') => {
   const response = await mcp(
     new Request('https://api.test/mcp', {
       method: 'POST',
-      headers: { 'CF-Connecting-IP': '203.0.113.7' },
+      headers: { 'CF-Connecting-IP': address },
       body: typeof message === 'string' ? message : JSON.stringify(message)
     }),
     env
@@ -84,6 +84,15 @@ test('limits how fast one caller searches', async () => {
   assert.equal((await send(call('binlog'), env)).body.result.isError, false)
   const second = (await send(call('binlog'), env)).body.result
   assert.deepEqual([second.isError, keys], [true, ['mcp:203.0.113.7', 'mcp:203.0.113.7']])
+})
+
+test('counts the searches from one IPv6 network together', async () => {
+  const keys: string[] = []
+  const env = newEnv(async ({ key }) => ({ success: keys.push(key) > 0 }))
+  await send(call('binlog'), env, '2001:db8:1:2:aaaa::1')
+  await send(call('binlog'), env, '2001:db8:1:2:bbbb::2')
+  await send(call('binlog'), env, '2001:db8:1:3::1')
+  assert.deepEqual(keys, ['mcp:2001:db8:1:2', 'mcp:2001:db8:1:2', 'mcp:2001:db8:1:3'])
 })
 
 test('refuses what is not a request it knows', async () => {

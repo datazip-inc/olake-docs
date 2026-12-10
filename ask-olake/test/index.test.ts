@@ -125,17 +125,36 @@ test('answers, counts and logs a question while a new index is being loaded', as
   assert.equal(logged()[0].vote, 1)
 })
 
-test('says it found nothing, without calling the model, when no chunk matches', async () => {
-  const fetched = mock.method(globalThis, 'fetch', async () => modelReply(['unused']))
-  const { events } = await ask({ question: 'kubernetes autoscaling' })
-  assert.equal(fetched.mock.callCount(), 0)
-  assert.deepEqual(
-    events.map((e) => e.event),
-    ['final']
+test('lets the model say that nothing was found, in the language of the question, when no chunk matches', async () => {
+  const fetched = mock.method(globalThis, 'fetch', async () =>
+    modelReply(['Das habe ich in der OLake-Dokumentation nicht gefunden.'])
   )
-  assert.equal(events[0].data.answer, "I couldn't find this in the OLake documentation.")
-  assert.equal(events[0].data.uncertain, true)
-  assert.deepEqual(events[0].data.sources, [])
+  const { events } = await ask({ question: 'Welche Kataloge gibt es?' })
+  assert.match(
+    sentTo(fetched).messages.at(-1).content,
+    /^Sources:\n\n\(none\)\n\n---\n\nQuestion: Welche/
+  )
+  const final = events.at(-1)!.data
+  assert.equal(final.answer, 'Das habe ich in der OLake-Dokumentation nicht gefunden.')
+  assert.equal(final.uncertain, true)
+  assert.deepEqual(final.sources, [])
+})
+
+test('answers with an error the site can read when the database cannot be reached', async () => {
+  const fetched = mock.method(globalThis, 'fetch', async () => modelReply(['unused']))
+  mock.method(console, 'error', () => {})
+  shortWaits()
+  env.DB = Object.assign(
+    loading(env.DB, () => true),
+    { sqlite: env.DB.sqlite }
+  )
+  const { response, text } = await ask({ question: 'postgres cdc' })
+  assert.equal(response.status, 503)
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://olake.io')
+  assert.deepEqual(JSON.parse(text), {
+    error: { message: "Couldn't write an answer right now. Please try again in a moment." }
+  })
+  assert.equal(fetched.mock.callCount(), 0)
 })
 
 test('sends an error event when the model fails, without the cause', async () => {
@@ -430,6 +449,15 @@ test('with a captcha set up, answers only a visitor who holds a pass of their ow
     { 'CF-Connecting-IP': '198.51.100.9' }
   )
   assert.equal(elsewhere.response.status, 401)
+  const from = (address: string, held: unknown) =>
+    ask({ question: 'postgres cdc', pass: held }, { 'CF-Connecting-IP': address }).then(
+      (asked) => asked.response.status
+    )
+  const home = JSON.parse(
+    (await post('verify', { token: 'good-token' }, { 'CF-Connecting-IP': '2001:db8:1:2::1' })).text
+  ).pass
+  assert.equal(await from('2001:db8:1:2:aaaa::9', home), 200, 'another address of the same network')
+  assert.equal(await from('2001:db8:1:3::1', home), 401, 'another network')
   const [expires, signature] = pass.split('.')
   for (const forged of [
     `${Number(expires) + 60}.${signature}`,

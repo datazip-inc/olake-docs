@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import { DIMS, search, toQuery } from '../src/search.ts'
+import { DIMS, OVERVIEW, search, toQuery } from '../src/search.ts'
 import { loading, shortWaits, testDb } from './helpers.ts'
 
 test('turns a question into its topic words, joined by OR', () => {
-  assert.equal(
-    toQuery('How do I enable CDC for Postgres in OLake?'),
-    '"enable" OR "cdc" OR "postgres"'
-  )
+  assert.equal(toQuery('How do I enable CDC for MySQL in OLake?'), '"enable" OR "cdc" OR "mysql"')
   assert.equal(
     toQuery('What does max_threads do in source.json?'),
     '"max_threads" OR "source.json"'
@@ -24,6 +21,12 @@ test('turns a question into its topic words, joined by OR', () => {
     'title : ("olake" AND "overview")',
     'about the product as a whole: the overview pages'
   )
+  assert.equal(
+    toQuery('Postgres on AWS'),
+    '"postgres" OR "postgresql" OR "aws" OR "amazon"',
+    'a product is also searched under its other name'
+  )
+  assert.equal(toQuery('MongoDB on Kubernetes'), '"mongodb" OR "mongo" OR "kubernetes" OR "k8s"')
   assert.equal(toQuery('?!'), '')
 })
 
@@ -67,7 +70,7 @@ test('finds the chunks that match, best first, and nothing for a question with n
 
 test('limits the chunks of one page, and keeps one copy of a repeated text', async () => {
   const question = 'postgres replication slot wal_level'
-  const urls = (await search({ DB: db }, question, { perPage: 1, bestPage: 0 })).map(
+  const urls = (await search({ DB: db }, question, { perPage: 1, pageChars: 0 })).map(
     (hit) => hit.url
   )
   assert.equal(urls.filter((url) => url.startsWith(`${DOCS}/postgres/`)).length, 1)
@@ -76,21 +79,93 @@ test('limits the chunks of one page, and keeps one copy of a repeated text', asy
   assert.ok(all.includes(`${DOCS}/postgres/#cdc`) && all.includes(`${DOCS}/postgres/#slots`))
 })
 
-test('gives more of the page that matches best, after the other pages', async () => {
+test('fills in the best docs page with its other sections, in the order of the page', async () => {
   const guide = `${DOCS}/postgres/setup/rds/`
   const steps = testDb([
     { url: guide, title: 'RDS setup', text: 'Set up CDC on RDS in five steps.' },
     ...['parameter group', 'reboot', 'user', 'publication', 'slot'].map((step, n) => ({
       url: `${guide}#${n + 1}`,
-      title: `RDS setup > ${step}`,
-      text: `RDS setup, step ${n + 1}: the ${step}.`
+      title: n % 2 ? `Step ${n + 1}` : `RDS setup > ${step}`,
+      text: n % 2 ? `Now the ${step}.` : `RDS setup, step ${n + 1}: the ${step}.`
     })),
     { url: `${DOCS}/mysql/#rds`, title: 'MySQL', text: 'On RDS, MySQL needs the binlog.' }
   ])
+  const urls = async (options = {}) =>
+    (await search({ DB: steps }, 'rds setup', options)).map((hit) => hit.url)
+  const all = await urls()
+  const found = all.slice(0, 4)
+  assert.deepEqual(found.filter((url) => url.startsWith(guide)).length, 3, 'three by score')
+  assert.ok(found.includes(`${DOCS}/mysql/#rds`))
+  const others = [guide, ...[1, 2, 3, 4, 5].map((n) => `${guide}#${n}`)].filter(
+    (url) => !found.includes(url)
+  )
+  assert.deepEqual(all.slice(4), others, 'the steps that did not match as well, in page order')
+  assert.deepEqual(await urls({ pageChars: 0 }), found)
+  assert.deepEqual((await urls({ pageChars: 20 })).slice(4), [`${guide}#2`], 'as far as they fit')
+})
+
+test('gives the other parts of a section when one of its parts is picked', async () => {
+  const slot = `${DOCS}/postgres/#slot`
+  const parts = testDb([
+    { url: `${DOCS}/postgres/#user`, title: 'Postgres > User', text: 'Create the user first.' },
+    { url: slot, title: 'Postgres > Slot', text: 'Create the replication slot as shown below.' },
+    {
+      url: slot,
+      title: 'Postgres > Slot (part 2)',
+      text: 'SELECT pg_create_logical_replication();'
+    },
+    { url: slot, title: 'Postgres > Slot (part 3)', text: 'Then check that it is active.' },
+    { url: `${DOCS}/postgres/#after`, title: 'Postgres > After', text: 'Add the publication.' }
+  ])
+  const titles = async (question: string, options = {}) =>
+    (await search({ DB: parts }, question, { limit: 1, pageChars: 0, ...options })).map((hit) =>
+      hit.title.replace('Postgres > ', '')
+    )
+  assert.deepEqual(await titles('shown below'), ['Slot', 'Slot (part 2)', 'Slot (part 3)'])
+  assert.deepEqual(await titles('active'), ['Slot (part 3)', 'Slot', 'Slot (part 2)'])
+  assert.deepEqual(await titles('shown below', { partChars: 0 }), ['Slot'])
+  assert.deepEqual(await titles('shown below', { partChars: 40 }), ['Slot', 'Slot (part 2)'])
+  assert.deepEqual(await titles('user first'), ['User'], 'another section is not a part')
+})
+
+test('gives more of the best docs page, also when a blog post matches better', async () => {
+  const guide = `${DOCS}/postgres/setup/rds/`
+  const post = 'https://olake.io/blog/rds/'
+  const part = (url: string, n: number) => ({
+    url: `${url}#${n}`,
+    title: `RDS setup > step ${n}`,
+    text: `RDS setup, step ${n} of ${url}.`
+  })
+  const both = testDb([
+    { url: post, title: 'RDS setup: RDS setup on RDS', text: 'RDS setup, RDS setup and RDS.' },
+    ...[1, 2, 3, 4].map((n) => part(post, n)),
+    ...[1, 2, 3, 4, 5].map((n) => part(guide, n))
+  ])
   const pages = async (options = {}) =>
-    (await search({ DB: steps }, 'rds setup', options)).map((hit) => hit.url.split('#')[0])
-  assert.deepEqual(await pages(), [guide, guide, guide, `${DOCS}/mysql/`, guide, guide])
-  assert.deepEqual(await pages({ bestPage: 0 }), [guide, guide, guide, `${DOCS}/mysql/`])
+    (await search({ DB: both }, 'rds setup', options)).map((hit) => hit.url.split('#')[0])
+  const found = await pages({ blogWeight: 2 })
+  assert.equal(found[0], post)
+  assert.deepEqual(found.slice(6), [guide, guide])
+  const onlyPosts = testDb([1, 2, 3, 4, 5].map((n) => part(post, n)))
+  assert.equal(
+    (await search({ DB: onlyPosts }, 'rds setup')).length,
+    5,
+    'no docs page: the best page'
+  )
+})
+
+test('always adds the docs overview of sources and destinations, last and once', async () => {
+  const [sources, destinations] = OVERVIEW
+  const db = testDb([
+    { url: `${DOCS}/mysql/#cdc`, title: 'MySQL > CDC', text: 'Enable the binlog for CDC.' },
+    { url: sources, title: 'Overview > Supported Sources', text: 'PostgreSQL, MySQL and MongoDB.' },
+    { url: destinations, title: 'Overview > Destinations', text: 'Apache Iceberg and Parquet.' }
+  ])
+  const urls = async (question: string, options = {}) =>
+    (await search({ DB: db }, question, options)).map((hit) => hit.url)
+  assert.deepEqual(await urls('binlog'), [`${DOCS}/mysql/#cdc`, sources, destinations])
+  assert.deepEqual(await urls('parquet destinations'), [destinations, sources], 'not twice')
+  assert.deepEqual(await urls('binlog', { overview: false }), [`${DOCS}/mysql/#cdc`])
 })
 
 test('ranks the docs above a blog post that matches better', async () => {
@@ -98,7 +173,40 @@ test('ranks the docs above a blog post that matches better', async () => {
   assert.equal(plain[0].url, 'https://olake.io/blog/slots/')
   const weighted = await search({ DB: db }, 'replication slot', { blogWeight: 0.3 })
   assert.equal(weighted[0].url, `${DOCS}/postgres/#slots`)
-  assert.equal((await search({ DB: db }, 'replication slot', { limit: 1, bestPage: 0 })).length, 1)
+  assert.equal((await search({ DB: db }, 'replication slot', { limit: 1, pageChars: 0 })).length, 1)
+})
+
+test('ranks a blog post above a runbook, a comparison and an explainer that match as well', async () => {
+  const text = (n: number) => `How the replication slot keeps WAL, variant ${n}.`
+  const pages = [
+    `${DOCS}/runbooks/postgres/slots/`,
+    'https://olake.io/compare/slots/',
+    'https://olake.io/learn/slots/',
+    'https://olake.io/blog/slots/',
+    `${DOCS}/postgres/#slots`
+  ]
+  const mixed = testDb(pages.map((url, n) => ({ url, title: 'Slots', text: text(n) })))
+  const urls = async (options = {}) =>
+    (await search({ DB: mixed }, 'replication slot WAL', options)).map((hit) => hit.url)
+  assert.deepEqual((await urls()).slice(0, 2), [pages[4], pages[3]], 'the docs, then the blog')
+  assert.deepEqual((await urls({ lowWeight: 2 })).slice(0, 3).sort(), pages.slice(0, 3).sort())
+})
+
+test('ranks an "X to Y" guide below the others unless the question names both systems', async () => {
+  const pair = `${DOCS}/integrations/postgres-to-snowflake/#prepare`
+  const connector = `${DOCS}/connectors/postgres/#slot`
+  const pages = testDb([
+    {
+      url: pair,
+      title: 'Postgres to Snowflake > Publication and replication slot',
+      text: 'Create the publication and the replication slot. Publication, replication slot.'
+    },
+    { url: connector, title: 'Postgres', text: 'Create the publication, then the slot.' }
+  ])
+  const first = async (question: string) => (await search({ DB: pages }, question))[0].url
+  assert.equal(await first('publication replication slot'), connector)
+  assert.equal(await first('publication replication slot from PostgreSQL'), connector)
+  assert.equal(await first('publication replication slot from Postgres to Snowflake'), pair)
 })
 
 test('counts the "X to Y" pages of one source as one page, and ranks an issue below the docs', async () => {
@@ -250,7 +358,7 @@ test('adds pages of the site after the docs, and never in place of them', async 
   const all = await urls('benchmark')
   assert.deepEqual(all.slice(0, 2).sort(), [`${DOCS}/benchmarks/`, `${DOCS}/postgres/`])
   assert.deepEqual(all.slice(2), ['https://olake.io/'])
-  assert.deepEqual(await urls('benchmark', { limit: 1, bestPage: 0, blogWeight: 5 }), [
+  assert.deepEqual(await urls('benchmark', { limit: 1, pageChars: 0, blogWeight: 5 }), [
     all[0],
     'https://olake.io/'
   ])

@@ -1,4 +1,4 @@
-import { MAX_QUESTION_CHARS, parse, readBody, type Env } from './guard.ts'
+import { MAX_QUESTION_CHARS, network, parse, readBody, type Env } from './guard.ts'
 import { redactSecrets } from './redact.ts'
 import { search } from './search.ts'
 
@@ -58,14 +58,16 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       if (typeof query !== 'string' || !query.trim()) return refuse(-32602, 'Give a query.')
       const said = (text: string, isError = false) =>
         answer({ result: { content: [{ type: 'text', text }], isError } })
-      const visitor = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+      const visitor = network(request.headers.get('CF-Connecting-IP') ?? 'unknown')
       if (!(await env.RATE_LIMIT.limit({ key: `mcp:${visitor}` })).success)
         return said('Too many searches. Wait a minute and try again.', true)
       const hits = await search(env, redactSecrets(query.slice(0, MAX_QUESTION_CHARS)), {
         limit: RESULTS,
-        bestPage: 0,
+        pageChars: 0,
+        partChars: 0,
         siteLimit: 0,
-        codeLimit: 0
+        codeLimit: 0,
+        overview: false
       })
       return said(
         hits.map((hit) => `## ${hit.title}\n${hit.url}\n\n${hit.text}`).join('\n\n---\n\n') ||

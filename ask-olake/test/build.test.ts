@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { latestReleases, siteChunks, toSql } from '../ingest/build.ts'
-import { DIMS } from '../src/search.ts'
+import { DIMS, OVERVIEW } from '../src/search.ts'
 
 const SCHEMA = readFileSync(join(import.meta.dirname, '../schema.sql'), 'utf8')
 const chunk = (title: string, text: string) => ({
@@ -208,4 +208,49 @@ test('puts the pages of the site that are neither docs nor posts after them, bef
       code_from: 3
     }
   )
+})
+
+test('makes the names in source code findable by their words', () => {
+  const db = new DatabaseSync(':memory:')
+  const at = (title: string) => ({
+    url: `https://github.com/datazip-inc/olake-go/blob/HEAD/${title}`,
+    pageUrl: `https://github.com/datazip-inc/olake-go/blob/HEAD/${title}`,
+    title,
+    text: 'GRPCRequestTimeout = 3600 * time.Second\nlogFileStorageMode: s3'
+  })
+  db.exec(toSql([at('olake-go source code / constants.go'), at('olake-go / README.md')], SCHEMA))
+  const found = (words: string) =>
+    db
+      .prepare(
+        'SELECT chunks.title FROM chunks_fts JOIN chunks ON chunks.id = chunks_fts.rowid WHERE chunks_fts MATCH ?'
+      )
+      .all(words)
+      .map((row) => row.title)
+  assert.deepEqual(found('"request" AND "timeout" AND "grpc"'), [
+    'olake-go source code / constants.go'
+  ])
+  assert.deepEqual(found('"storage" AND "mode"'), ['olake-go source code / constants.go'])
+  assert.equal(found('grpcrequesttimeout').length, 2, 'and still as written')
+  assert.equal(
+    db.prepare('SELECT text FROM chunks WHERE id = 2').get()?.text,
+    at('').text,
+    'the text itself is unchanged'
+  )
+})
+
+test('records where the docs overview of sources and destinations is', () => {
+  const chunk = (url: string) => ({ url, pageUrl: url.split('#')[0], title: url, text: url })
+  const db = new DatabaseSync(':memory:')
+  db.exec(
+    toSql(
+      [
+        chunk('https://olake.io/blog/post/'),
+        chunk(OVERVIEW[1]),
+        chunk('https://olake.io/docs/install/'),
+        chunk(OVERVIEW[0])
+      ],
+      SCHEMA
+    )
+  )
+  assert.equal(db.prepare('SELECT overview FROM index_info').get()!.overview, '[2,4]')
 })

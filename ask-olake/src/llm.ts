@@ -23,7 +23,7 @@ export async function* streamChat(messages: Message[], call: Call): AsyncGenerat
         models,
         messages,
         stream: true,
-        max_tokens: call.maxTokens ?? 1200,
+        max_tokens: call.maxTokens ?? 3000,
         temperature: 0.2,
         reasoning: { effort: 'none' },
         usage: { include: true }

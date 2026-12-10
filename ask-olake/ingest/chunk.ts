@@ -92,9 +92,32 @@ function splitBlock(block: string, limit = MAX_CHARS): string[] {
   ).map((part) => head + part + tail)
 }
 
+const opens = (block: string) => block.startsWith('|') || isFence(block)
+const leadsInto = (block: string, next: string) =>
+  !block.includes('\n') && !opens(block) && (opens(next) || block.endsWith(':'))
+
+function together(blocks: string[]): string[] {
+  const units: string[] = []
+  for (const block of blocks.toReversed()) {
+    const next = units[0]
+    const joined = `${block}\n\n${next}`
+    if (next === undefined || !leadsInto(block, next)) {
+      units.unshift(block)
+    } else if (joined.length <= MAX_CHARS) {
+      units[0] = joined
+    } else if (block.length <= MIN_CHARS && opens(next)) {
+      const [first, ...rest] = splitBlock(next, MAX_CHARS - block.length - 2)
+      units.splice(0, 1, `${block}\n\n${first}`, ...rest)
+    } else {
+      units.unshift(block)
+    }
+  }
+  return units
+}
+
 const split = (text: string) =>
   pack(
-    paragraphs(text).flatMap((block) => splitBlock(block)),
+    together(paragraphs(text)).flatMap((block) => splitBlock(block)),
     '\n\n',
     MAX_CHARS
   )

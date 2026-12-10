@@ -6,31 +6,40 @@ export type Options = {
   limit: number
   titleWeight: number
   perPage: number
-  bestPage: number
+  pageChars: number
+  partChars: number
   blogWeight: number
+  lowWeight: number
   repoWeight: number
   issueWeight: number
   pairWeight: number
   codeLimit: number
   siteLimit: number
+  overview: boolean
 }
 export const DEFAULTS: Options = {
   limit: 12,
   titleWeight: 3,
   perPage: 3,
-  bestPage: 2,
+  pageChars: 12000,
+  partChars: 4000,
   blogWeight: 0.6,
+  lowWeight: 0.5,
   repoWeight: 0.8,
   issueWeight: 0.6,
   pairWeight: 0.7,
   codeLimit: 3,
-  siteLimit: 3
+  siteLimit: 3,
+  overview: true
 }
 
 export const EMBEDDING_MODEL = '@cf/qwen/qwen3-embedding-0.6b'
 export const DIMS = 384
 const RANK_OFFSET = 60
 const EMBED_TIMEOUT_MS = 3000
+const PAGE_SPAN = 20
+const PART_SPAN = 2
+const PART = / \(part \d+\)$/
 
 const STOPWORDS = new Set(
   (
@@ -39,12 +48,26 @@ const STOPWORDS = new Set(
   ).split(' ')
 )
 
+const NAMES = [
+  ['postgres', 'postgresql'],
+  ['mongo', 'mongodb'],
+  ['k8s', 'kubernetes'],
+  ['aws', 'amazon']
+]
+const ALIASES = new Map(
+  NAMES.flatMap(([short, long]) => [
+    [short, long],
+    [long, short]
+  ])
+)
+
 export function toQuery(question: string): string {
   const words = question.toLowerCase().match(/[a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9]/g) ?? []
   const topic = words.filter((word) => !STOPWORDS.has(word))
   if (!topic.length && words.some((word) => word === 'olake'))
     return 'title : ("olake" AND "overview")'
-  return [...new Set(topic.length ? topic : words)].map((term) => `"${term}"`).join(' OR ')
+  const terms = (topic.length ? topic : words).flatMap((word) => [word, ALIASES.get(word) ?? word])
+  return [...new Set(terms)].map((term) => `"${term}"`).join(' OR ')
 }
 
 type Row = { id: number; url: string; title: string; text: string }
@@ -96,7 +119,26 @@ async function nearest(
     .map((i) => i + 1)
 }
 
-const PAIR_PAGE = /^https:\/\/olake\.io\/docs\/integrations\/[a-z0-9-]+?-to-/
+const DOCS = 'https://olake.io/docs/'
+export const OVERVIEW = [`${DOCS}#supported-sources`, `${DOCS}#destinations`]
+const BLOG = 'https://olake.io/blog/'
+const LOW = /^https:\/\/olake\.io\/(?:docs\/runbooks|compare|learn)\//
+export const priority = (url: string) =>
+  LOW.test(url) ? 2 : url.startsWith(DOCS) ? 0 : url.startsWith(BLOG) ? 1 : 3
+export const PAIR_PAGE = /^https:\/\/olake\.io\/docs\/integrations\/[a-z0-9-]+?-to-/
+const ABOUT =
+  /^https:\/\/olake\.io\/docs\/(?:integrations\/([a-z0-9-]+?)-to-([a-z0-9-]+)|connectors\/[a-z0-9]+\/setup\/(aurora|azure|gcp|rds))\//
+const CALLED: Record<string, string> = {
+  'postgres': 'postgres(?:ql)?',
+  'mongodb': 'mongo(?:db)?',
+  'sql-server': 'sql server|mssql',
+  'gcp': 'gcp|google|cloud sql',
+  'aistor': 'aistor|minio'
+}
+export const named = (url: string, question: string) =>
+  (ABOUT.exec(url)?.slice(1) ?? []).every(
+    (system) => !system || new RegExp(`\\b(?:${CALLED[system] ?? system})\\b`, 'i').test(question)
+  )
 const ISSUE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\//
 export const CODE = / source code \/ /
 const pageOf = (url: string) => PAIR_PAGE.exec(url)?.[0] ?? url.split('#')[0]
@@ -118,13 +160,16 @@ async function find(
     limit,
     titleWeight,
     perPage,
-    bestPage,
+    pageChars,
+    partChars,
     blogWeight,
+    lowWeight,
     repoWeight,
     issueWeight,
     pairWeight,
     codeLimit,
-    siteLimit
+    siteLimit,
+    overview
   } = { ...DEFAULTS, ...options }
   const query = toQuery(question)
   if (!query && !env.AI) return []
@@ -133,6 +178,7 @@ async function find(
     built: number
     code_from?: number
     site_from?: number
+    overview?: string
   }>()
   const isCode = (id: number) => id >= (info?.code_from ?? Infinity)
   const isSite = (id: number) => !isCode(id) && id >= (info?.site_from ?? Infinity)
@@ -180,7 +226,8 @@ async function find(
   const siteScores = new Map(siteLimit ? best(together, nearAll).filter(([id]) => isSite(id)) : [])
 
   const rows = new Map<number, Row>()
-  const wanted = [...docs.keys(), ...codeScores.keys(), ...siteScores.keys()]
+  const pinned: number[] = overview ? JSON.parse(info?.overview ?? '[]') : []
+  const wanted = [...docs.keys(), ...codeScores.keys(), ...siteScores.keys(), ...pinned]
   if (wanted.length) {
     const { results } = await env.DB.prepare(
       'SELECT id, url, title, text FROM chunks WHERE id IN (SELECT value FROM json_each(?1))'
@@ -190,6 +237,7 @@ async function find(
     for (const row of results) rows.set(row.id, row)
   }
 
+  const ids = new Map<Hit, number>()
   const hits = [...docs].flatMap(([id, score]): Hit[] => {
     const row = rows.get(id)
     if (!row) return []
@@ -198,12 +246,16 @@ async function find(
       ? issueWeight
       : url.startsWith('https://github.com/')
         ? repoWeight
-        : PAIR_PAGE.test(url)
+        : PAIR_PAGE.test(url) && !named(url, question)
           ? pairWeight
-          : url.startsWith('https://olake.io/docs/')
-            ? 1
-            : blogWeight
-    return [{ url, title, text, score: score * weight }]
+          : LOW.test(url)
+            ? lowWeight
+            : url.startsWith(DOCS)
+              ? 1
+              : blogWeight
+    const hit = { url, title, text, score: score * weight }
+    ids.set(hit, id)
+    return [hit]
   })
   hits.sort((a, b) => b.score - a.score)
 
@@ -226,15 +278,74 @@ async function find(
     return true
   }
   const picked = hits.filter(distinct).slice(0, limit)
-  const first = picked[0] && pageOf(picked[0].url)
+  const scores = new Map(hits.map((hit) => [ids.get(hit), hit.score]))
+  const score = (row: Row) => scores.get(row.id) ?? 0
   const seen = new Set(picked.map((hit) => hit.text))
-  const more = hits
-    .filter((hit) => pageOf(hit.url) === first && !seen.has(hit.text) && seen.add(hit.text))
-    .slice(0, bestPage)
+  const filler = (chars: number) => {
+    let room = chars
+    return (row: Row) => {
+      if (seen.has(row.text) || row.text.length > room) return false
+      seen.add(row.text)
+      room -= row.text.length
+      return true
+    }
+  }
+  const asHits = (found: Row[]) =>
+    found
+      .sort((a, b) => a.id - b.id)
+      .map((row) => ({ url: row.url, title: row.title, text: row.text, score: score(row) }))
+
+  const parts: Row[] = []
+  if (picked.length && partChars) {
+    const around = picked.flatMap((hit) => {
+      const id = ids.get(hit) ?? 0
+      return Array.from({ length: PART_SPAN * 2 + 1 }, (_, i) => id - PART_SPAN + i)
+    })
+    const { results } = await env.DB.prepare(
+      'SELECT id, url, title, text FROM chunks WHERE id IN (SELECT value FROM json_each(?1))'
+    )
+      .bind(JSON.stringify(around))
+      .all<Row>()
+    const nearby = new Map(results.map((row) => [row.id, row]))
+    const section = ({ url, title }: { url: string; title: string }) =>
+      `${url}\n${title.replace(PART, '')}`
+    const fits = filler(partChars)
+    for (const hit of picked) {
+      const id = ids.get(hit) ?? 0
+      for (const step of [1, -1])
+        for (let at = id + step; Math.abs(at - id) <= PART_SPAN; at += step) {
+          const row = nearby.get(at)
+          if (!row || section(row) !== section(hit)) break
+          if (fits(row)) parts.push(row)
+        }
+    }
+  }
+
+  const top = picked.find((hit) => !priority(hit.url)) ?? picked[0]
+  const rest: Row[] = []
+  if (top && pageChars) {
+    const page = top.url.split('#')[0]
+    const onPage = ({ url }: { url: string }) => url.split('#')[0] === page
+    const found = picked.filter(onPage).map((hit) => ids.get(hit) ?? 0)
+    const { results } = await env.DB.prepare(
+      'SELECT id, url, title, text FROM chunks WHERE id BETWEEN ?1 AND ?2'
+    )
+      .bind(Math.min(...found) - PAGE_SPAN, Math.max(...found) + PAGE_SPAN)
+      .all<Row>()
+    const away = (row: Row) => Math.min(...found.map((id) => Math.abs(id - row.id)))
+    rest.push(
+      ...results
+        .filter(onPage)
+        .sort((a, b) => score(b) - score(a) || away(a) - away(b))
+        .filter(filler(pageChars))
+    )
+  }
   return [
     ...picked,
-    ...more,
+    ...asHits(parts),
+    ...asHits(rest),
     ...site.filter(distinct).slice(0, siteLimit),
-    ...code.filter(distinct).slice(0, codeLimit)
+    ...code.filter(distinct).slice(0, codeLimit),
+    ...asHits(pinned.flatMap((id) => rows.get(id) ?? []).filter((row) => !seen.has(row.text)))
   ]
 }

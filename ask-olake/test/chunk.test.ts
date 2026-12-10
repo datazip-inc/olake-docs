@@ -120,6 +120,33 @@ test('a long table is split by rows and every part repeats the header', () => {
   assert.deepEqual(seen, rows, 'every row appears exactly once, in order')
 })
 
+test('a table or a code block stays with the sentence that leads into it', () => {
+  const first = `| Field | Description |\n| --- | --- |\n| **S3 Path** | ${words(280)} |`
+  const lead =
+    'The following fields appear after **Custom Glue Endpoint Configuration** is turned on.'
+  const second = `| Field | Description |\n| --- | --- |\n| **Glue Catalog ID** | ${words(40)} |`
+  const table = chunkSections([section('Configuration', [first, lead, second].join('\n\n'))])
+  assert.deepEqual(
+    table.map((c) => c.text),
+    [first, `${lead}\n\n${second}`]
+  )
+
+  const intro = `Create a destination file with this configuration:`
+  const code = `\`\`\`json\n{ "type": "ICEBERG", "note": "${words(30)}" }\n\`\`\``
+  const steps = chunkSections([
+    section('CLI', [words(300), intro, 'destination.json', code].join('\n\n'))
+  ])
+  assert.deepEqual(
+    steps.map((c) => c.text),
+    [words(300), [intro, 'destination.json', code].join('\n\n')]
+  )
+
+  const long = `| Key | Value |\n| --- | --- |\n${Array.from({ length: 60 }, (_, i) => `| key_${i} | ${words(8)} |`).join('\n')}`
+  const split = chunkSections([section('Long', `${lead}\n\n${long}`)])
+  assert.ok(split.length > 1 && split.every((c) => c.text.length <= MAX_CHARS))
+  assert.ok(split[0].text.startsWith(`${lead}\n\n| Key | Value |`))
+})
+
 test('a block with no blank lines is split at line ends, and one endless line is cut', () => {
   const lines = Array.from({ length: 80 }, (_, i) => `line ${i} ${words(6)}`)
   const byLine = chunkSections([section('Lines', lines.join('\n'))])

@@ -52,7 +52,7 @@ async function all<T>(path: string, token?: string): Promise<T[]> {
   }
 }
 
-async function get<T>(path: string, token?: string): Promise<T> {
+export async function get<T>(path: string, token?: string): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const response = await fetch(`https://api.github.com${path}`, {
       headers: {

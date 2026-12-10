@@ -1,10 +1,11 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CODE, DIMS } from '../src/search.ts'
+import { CODE, DIMS, OVERVIEW } from '../src/search.ts'
 import { chunkSections, type Chunk } from './chunk.ts'
 import { embedChunks } from './embed.ts'
 import { parsePage } from './html.ts'
 import { readIssues } from './issues.ts'
+import { readReleases } from './releases.ts'
 import { readRepo } from './repos.ts'
 
 const ASK_OLAKE = join(import.meta.dirname, '..')
@@ -46,6 +47,15 @@ export function latestReleases(chunks: Chunk[]): Chunk[] {
 }
 
 const VECTORS_PER_ROW = 150
+const NAME = /\b[A-Za-z][A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*\b|\b[A-Z]{2,}[a-z][A-Za-z0-9]*\b/g
+const wordsOf = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(' ')
+const nameWords = (text: string) =>
+  [...new Set((text.match(NAME) ?? []).flatMap(wordsOf))].join(' ')
 const SITE = /^https:\/\/olake\.io\/(?!(?:docs|blog|compare|learn|customer-stories)\/)/
 
 export function toSql(
@@ -63,9 +73,11 @@ export function toSql(
     ...all.filter(isCode)
   ]
   const codeFrom = order.findIndex(isCode) + 1 || chunks.length + 1
+  const overview = order.flatMap((i, at) => (OVERVIEW.includes(chunks[i].url) ? [at + 1] : []))
   const rows = order.map((i, at) => {
     const { url, title, text } = chunks[i]
-    return `INSERT INTO chunks (id, url, title, text) VALUES (${at + 1}, ${quote(url)}, ${quote(title)}, ${quote(text)});`
+    const terms = isCode(i) ? nameWords(text) : ''
+    return `INSERT INTO chunks (id, url, title, text, terms) VALUES (${at + 1}, ${quote(url)}, ${quote(title)}, ${quote(text)}, ${quote(terms)});`
   })
   const ordered = new Int8Array(vectors.length)
   if (vectors.length)
@@ -79,7 +91,7 @@ export function toSql(
     schema,
     ...rows,
     "INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild');",
-    `INSERT INTO index_info (built, code_from, site_from) VALUES (unixepoch(), ${codeFrom}, ${order.findIndex(isSite) + 1 || codeFrom});`,
+    `INSERT INTO index_info (built, code_from, site_from, overview) VALUES (unixepoch(), ${codeFrom}, ${order.findIndex(isSite) + 1 || codeFrom}, '${JSON.stringify(overview)}');`,
     ''
   ].join('\n')
 }
@@ -96,7 +108,10 @@ if (import.meta.main) {
   const reports = github
     ? await Promise.all(Object.keys(REPOS).map((name) => readIssues(`datazip-inc/${name}`, github)))
     : []
-  const issues = chunkSections(reports.flat())
+  const issues = chunkSections([
+    ...reports.flat(),
+    ...(github ? await readReleases(Object.keys(REPOS), github) : [])
+  ])
   console.log(
     github ? `issues: ${issues.length} chunks from ${pages(issues)} issues` : 'issues: not read'
   )
