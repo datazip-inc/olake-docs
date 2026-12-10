@@ -60,7 +60,14 @@ const docSidebar = {
         { type: 'doc', id: 'core/configs/streams-legacy', label: 'Streams v1 (Legacy)' },
       ],
     },
-    { type: 'doc', id: 'install/kubernetes', label: 'Kubernetes/Helm' },
+    {
+      type: 'category',
+      label: 'Kubernetes/Helm',
+      items: [
+        { type: 'doc', id: 'install/kubernetes-olake-go-only', label: 'OLake Go Only' },
+        { type: 'doc', id: 'install/kubernetes', label: 'OLake Go + Fusion' },
+      ],
+    },
     {
       type: 'category',
       label: 'GitOps',
@@ -369,7 +376,14 @@ const fusionDocSidebar = {
         { type: 'doc', id: 'fusion/install/olake-ui/offline-environments-generic', label: 'Offline Environments (Generic)' },
       ],
     },
-    { type: 'doc', id: 'fusion/install/kubernetes-compaction', label: 'Kubernetes/Helm' },
+    {
+      type: 'category',
+      label: 'Kubernetes/Helm',
+      items: [
+        { type: 'doc', id: 'fusion/install/kubernetes-fusion-only', label: 'Fusion Only' },
+        { type: 'doc', id: 'fusion/install/kubernetes-compaction', label: 'Fusion + OLake Go' },
+      ],
+    },
 
     // MAINTENANCE
     sectionHeader("MAINTENANCE"),

@@ -882,6 +882,7 @@ const config = {
           {
             to: '/docs/fusion/install/kubernetes-compaction',
             from: [
+              '/docs/fusion/install/kubernetes-configuration',
               '/docs/install/kubernetes-compaction',
               '/docs/install/kubernetes-optimisation',
               '/docs/install/kubernetes-optimization'
