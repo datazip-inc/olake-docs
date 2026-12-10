@@ -495,48 +495,6 @@ const CommunityIndexPage = () => {
         </Card>
       </Section>
 
-      {/* Google Summer of Code Section */}
-      <Section>
-        <SectionHeading
-          title='Google Summer of Code at OLake (2026 closed)'
-          body='OLake took part in Google Summer of Code 2026, and applications are closed. The project ideas, proposal guidelines and template stay up as reference.'
-          align='center'
-        />
-        <Card className='mx-auto mt-[28px] max-w-[860px] p-[24px] lg:mt-[44px] lg:p-[40px]'>
-          <div className='flex flex-col gap-[20px] sm:flex-row sm:items-start sm:gap-[28px]'>
-            <img
-              src='/img/logo/olake-blue.svg'
-              alt='OLake'
-              width={48}
-              height={48}
-              loading='lazy'
-              decoding='async'
-              className='block h-[48px] w-[48px] shrink-0'
-            />
-            <div className='min-w-0 flex-1'>
-              <h3 className='text-[22px] font-normal text-olake-ink'>
-                GSoC 2026 (applications closed)
-              </h3>
-              <p className='mt-[8px] text-[14px] leading-[1.6] text-olake-text-2 lg:text-[15px]'>
-                Contributor applications closed on Mar 31, 2026. The open project idea (Prometheus
-                metrics), the proposal guidelines and the template stay up for future rounds.
-              </p>
-              <div className='mt-[20px] flex flex-wrap gap-[8px] lg:gap-[12px]'>
-                <Button href='/community/gsoc' size='lg'>
-                  <PiGraduationCap aria-hidden='true' /> GSoC at OLake
-                </Button>
-                <Button href='/community/ideas' variant='secondary' size='lg'>
-                  <PiLightbulb aria-hidden='true' /> Project Ideas
-                </Button>
-                <Button href='/community/proposal-guidelines' variant='secondary' size='lg'>
-                  Proposal Guidelines
-                </Button>
-              </div>
-            </div>
-          </div>
-        </Card>
-      </Section>
-
       {/* Events Section */}
       <Section>
         <SectionHeading

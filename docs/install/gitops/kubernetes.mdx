@@ -22,6 +22,7 @@ Every later change follows the same path. Edit the manifest, push it to the repo
 ## Prerequisites
  
 - OLake UI installed with the Helm chart, in the same Kubernetes cluster and namespace as your ConfigMaps. OLake UI must run in the cluster, because it uses the in-cluster identity.
+- A single OLake UI replica (`olakeUI.replicaCount: 1`, the chart default). With more than one, the Helm install or upgrade fails.
 - The following versions are required for GitOps:
   - OLake UI: `0.9.0` or later
   - OLake Go: `1.0.0` or later
@@ -74,13 +75,15 @@ helm upgrade --install olake olake/olake -n <namespace> -f my-values.yaml
 
 ### Permissions
  
-OLake UI is limited to its own namespace. It never has cluster-wide access. The chart creates this Role for OLake UI:
+OLake UI is limited to its own namespace. It never has cluster-wide access. The chart creates this Role and binds it to the service account OLake UI runs as, which is the job service account by default:
 
 | Resource | Verbs | Why |
 |----------|-------|-----|
 | `configmaps` | `get`, `list`, `watch`, `update`, `patch` | Read your definitions and write back the status. |
 | `events` | `create`, `patch` | Publish `Synced`, `Pending` and `SyncFailed` events on your objects. |
 | `secrets` | `get`, `list`, `watch`, `update`, `patch` | Read a Source or Destination defined as a Secret and write its status, and read Secrets used by `${secrets:...}` references. |
+
+The `secrets` rule covers every Secret in the namespace, not only the ones labelled `olake.io/managed`. The sync, discover and connection test pods also run as the job service account, but they do not mount its token, so they cannot use this Role.
  
 The worker already has the `pods` permissions for sync jobs. With `gitops.enabled: true`, the chart also gives it `events: create`. GitOps uses these for [Failure Indicator Pods](#failure-indicator-pods):
  
@@ -335,7 +338,7 @@ References work only for **Source** and **Destination** configs, including them 
 
 OLake UI reads the secrets, so give your cloud identity to OLake UI. The worker does not need it.
 
-OLake UI runs as the job service account by default, so cloud annotations go under `global.jobServiceAccount.annotations`. If you set `global.jobServiceAccount.create: false`, use `gitops.serviceAccount.annotations` instead.
+OLake UI runs as the job service account by default, so cloud annotations go under `global.jobServiceAccount.annotations`. If `global.jobServiceAccount.name` is set, OLake UI runs as that account and `gitops.serviceAccount` is ignored, so annotate that account yourself. If you set `global.jobServiceAccount.create: false` with no name, keep `gitops.serviceAccount.create: true` and put the annotations under `gitops.serviceAccount.annotations`. The chart annotates only the service accounts it creates.
 
 To see the name of the service account OLake UI runs as:
 
@@ -373,7 +376,13 @@ Use it in a config:
 </TabItem>
 <TabItem value="gcp-sm" label="GCP Secret Manager">
 
-On GKE with Workload Identity, there is nothing to set in Helm. Give secret access to the OLake UI service account in GCP.
+On GKE with Workload Identity, there is nothing to set in Helm. Grant secret access to the Kubernetes service account that OLake UI runs as. If it has the `iam.gke.io/gcp-service-account` annotation, grant the role to that Google service account instead:
+
+```bash
+gcloud secrets add-iam-policy-binding <secret-id> --project=<secret-project> \
+  --role=roles/secretmanager.secretAccessor \
+  --member="principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/subject/ns/<namespace>/sa/<service-account>"
+```
 
 Use it in a config:
 
