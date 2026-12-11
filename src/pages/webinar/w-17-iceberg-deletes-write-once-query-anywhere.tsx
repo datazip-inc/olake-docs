@@ -12,7 +12,7 @@ const hosts = [HOSTS.ANKIT_SHARMA, HOSTS.NAYAN_JOSHI]
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Write Once, Query Anywhere? Apache Iceberg Deletes | OLake Call #11',
+    title: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
     summary:
       'Apache Iceberg promises "write once, query anywhere", but row-level deletes break that promise: Spark, Snowflake, Athena and Databricks each support different delete formats. In OLake Community Call #11, Ankit Sharma (Lead Engineer, OLake) explains equality deletes, position deletes and deletion vectors, and shows how OLake writes engine-compatible deletes so one Iceberg table works everywhere. The live demo runs Postgres CDC through OLake into Snowflake Horizon (Iceberg REST catalog), then queries the same table, including deletes, from Snowflake and Apache Spark.'
   }
@@ -26,7 +26,7 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='TSJDaSGix6c' className='max-w-6xl' />
+        <YouTubeEmbed videoId='TSJDaSGix6c' title={webinarData.title} className='max-w-6xl' />
       </div>
 
       <WebinarOverview

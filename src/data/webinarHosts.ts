@@ -202,13 +202,6 @@ export const HOSTS = {
         image: "/img/authors/priyansh.webp",
         linkedin: "https://www.linkedin.com/in/zriyansh/",
     },
-    ANKIT_KUMAR: {
-        name: "Ankit Kumar",
-        role: "Senior backend dev and OLake Maintainer",
-        bio: "",
-        image: "/img/authors/ankit.webp",
-        linkedin: "https://www.linkedin.com/in/hashcode-ankit/",
-    },
     BRENNA_BUUCK: {
         name: "Brenna Buuck",
         role: "Developer Evangelist, MinIO",

@@ -26,7 +26,7 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='-v1bs9bKuj0' className='max-w-6xl' />
+        <YouTubeEmbed videoId='-v1bs9bKuj0' title={webinarData.title} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
