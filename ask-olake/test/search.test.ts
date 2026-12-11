@@ -104,6 +104,21 @@ test('fills in the best docs page with its other sections, in the order of the p
   assert.deepEqual((await urls({ pageChars: 20 })).slice(4), [`${guide}#2`], 'as far as they fit')
 })
 
+test('fills in a connector page only when the question names its database', async () => {
+  const guide = `${DOCS}/connectors/mssql/setup/`
+  const steps = testDb(
+    [1, 2, 3, 4, 5].map((n) => ({
+      url: `${guide}#${n}`,
+      title: `SQL Server > step ${n}`,
+      text: n < 4 ? `CDC setup, step ${n}.` : `Then step ${n}.`
+    }))
+  )
+  const count = async (question: string) => (await search({ DB: steps }, question)).length
+  assert.equal(await count('cdc setup'), 3)
+  assert.equal(await count('sql server cdc setup'), 5)
+  assert.equal(await count('mssql cdc setup'), 5)
+})
+
 test('gives the other parts of a section when one of its parts is picked', async () => {
   const slot = `${DOCS}/postgres/#slot`
   const parts = testDb([

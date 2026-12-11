@@ -132,13 +132,20 @@ const CALLED: Record<string, string> = {
   'postgres': 'postgres(?:ql)?',
   'mongodb': 'mongo(?:db)?',
   'sql-server': 'sql server|mssql',
+  'mssql': 'sql server|mssql',
+  'mysql': 'mysql|mariadb',
   'gcp': 'gcp|google|cloud sql',
   'aistor': 'aistor|minio'
 }
+const mentions = (system: string, question: string) =>
+  new RegExp(`\\b(?:${CALLED[system] ?? system})\\b`, 'i').test(question)
 export const named = (url: string, question: string) =>
-  (ABOUT.exec(url)?.slice(1) ?? []).every(
-    (system) => !system || new RegExp(`\\b(?:${CALLED[system] ?? system})\\b`, 'i').test(question)
-  )
+  (ABOUT.exec(url)?.slice(1) ?? []).every((system) => !system || mentions(system, question))
+const SOURCE = /^https:\/\/olake\.io\/docs\/connectors\/([a-z0-9]+)\//
+const asked = (url: string, question: string) => {
+  const source = SOURCE.exec(url)?.[1]
+  return named(url, question) && (!source || mentions(source, question))
+}
 const ISSUE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\//
 export const CODE = / source code \/ /
 const pageOf = (url: string) => PAIR_PAGE.exec(url)?.[0] ?? url.split('#')[0]
@@ -323,7 +330,7 @@ async function find(
 
   const top = picked.find((hit) => !priority(hit.url)) ?? picked[0]
   const rest: Row[] = []
-  if (top && pageChars) {
+  if (top && pageChars && asked(top.url, question)) {
     const page = top.url.split('#')[0]
     const onPage = ({ url }: { url: string }) => url.split('#')[0] === page
     const found = picked.filter(onPage).map((hit) => ids.get(hit) ?? 0)
