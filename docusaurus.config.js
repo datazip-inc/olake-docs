@@ -58,7 +58,9 @@ const config = {
   customFields: {
     latestOlakeVersion: latestOlakeRelease.version,
     latestOlakeReleaseLabel: latestOlakeRelease.label,
-    latestOlakeReleasePath: latestOlakeRelease.docPath
+    latestOlakeReleasePath: latestOlakeRelease.docPath,
+    askOlakeApiUrl: process.env.ASK_OLAKE_API_URL || '',
+    askOlakeCaptchaSiteKey: process.env.ASK_OLAKE_CAPTCHA_SITE_KEY || ''
   },
 
   // Set the production url of your site here
