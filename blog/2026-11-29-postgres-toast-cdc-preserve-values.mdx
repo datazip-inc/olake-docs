@@ -22,13 +22,28 @@ What you may never have looked at is how PostgreSQL pulls that off. Every row ha
 
 That trick is called TOAST, short for The Oversized-Attribute Storage Technique ([PostgreSQL TOAST documentation](https://www.postgresql.org/docs/current/storage-toast.html)), and it comes with a bonus most people never notice. When you update a row and leave the big value alone, PostgreSQL doesn't write that value again. It keeps the pointer and moves on, so updating a wide row stays cheap.
 
+Here is how a row of a `support_tickets` table looks in PostgreSQL when its `conversation` value is too big to stay in the row:
+
+| Column | Type | What the row stores |
+| --- | --- | --- |
+| `id` | `integer` | The value |
+| `status` | `text` | The value |
+| `conversation` | `text` | A TOAST pointer to the value |
+
 ```mermaid
 flowchart LR
-    R["Main table row<br/>id, status<br/>conversation: TOAST pointer"] -->|"chunk_id"| T["TOAST table<br/>pg_toast.pg_toast_(table OID)"]
-    T --> C0["chunk_seq 0<br/>about 2,000 bytes"]
-    T --> C1["chunk_seq 1<br/>about 2,000 bytes"]
-    T --> C2["chunk_seq 2<br/>rest of the value"]
+    P["conversation<br/>TOAST pointer<br/>points to the chunks"]
+    subgraph toast["TOAST table: holds the large value"]
+        C0["chunk_seq 0<br/>about 2,000 bytes<br/>first part of the value"]
+        C1["chunk_seq 1<br/>about 2,000 bytes<br/>next part of the value"]
+        C2["chunk_seq 2<br/>rest of the value"]
+    end
+    P -->|"chunk_id"| C0
+    P -->|"chunk_id"| C1
+    P -->|"chunk_id"| C2
 ```
+
+<p style={{ textAlign: 'center' }}><em>How PostgreSQL stores a large value with TOAST</em></p>
 
 As long as your data stays in PostgreSQL, that bonus is pure upside. Then you start streaming the table into a lakehouse.
 
@@ -36,7 +51,7 @@ Picture a `support_tickets` table with a small `status` column and a large `conv
 
 The next morning, someone queries the Iceberg table to review yesterday's closed tickets. The `status` column says `closed`, as it should, but the `conversation` column, which held the whole thread the day before, doesn't have it anymore. What's there instead depends on the CDC tool that read the change.
 
-Nothing went wrong in PostgreSQL. The thread is still there, and a query on `support_tickets` returns it in full. PostgreSQL left it out of the change it sent, because the value hadn't changed, so your pipeline never received it.
+Nothing went wrong in PostgreSQL. The thread is still there, and a query on `support_tickets` returns it in full. PostgreSQL leaves an unchanged value that is stored externally in the TOAST table out of the WAL, so your pipeline never received it.
 
 In this post, we'll look at why the thread goes missing and how OLake Go handles it.
 
@@ -47,38 +62,6 @@ TOAST does three things for you, and you get all of them without asking.
 - It lets PostgreSQL store values far larger than a page while keeping the main table compact. The row holds a pointer, so queries that never read the large column don't have to load it.
 - It saves space through compression. Values that compress small enough stay inside the row, and only the rest move to the TOAST table.
 - It makes updates cheaper, and this is the part that matters for our ticket. In the words of the PostgreSQL documentation, "an UPDATE of a row with out-of-line values incurs no TOAST costs if none of the out-of-line values change." Keep that sentence in mind, because it's the reason the thread went missing.
-
-### TOAST storage strategies
-
-How far PostgreSQL goes with a value depends on the column. Each TOAST-able column has a storage strategy that decides whether its values may be compressed, moved out of line, or both.
-
-| Strategy | Compression | Out-of-line storage | Notes |
-| --- | --- | --- | --- |
-| `PLAIN` | No | No | The only strategy for types that cannot be TOASTed |
-| `MAIN` | Yes | Only as a last resort | Used when the row cannot fit on a page any other way |
-| `EXTERNAL` | No | Yes | Faster substring operations on `text` and `bytea`, at the cost of more space |
-| `EXTENDED` | Yes | Yes | The default for most TOAST-able types. Compression is tried first |
-
-To change a column's strategy, for example to keep the ticket thread out of line without compressing it:
-
-```sql
-ALTER TABLE support_tickets ALTER COLUMN conversation SET STORAGE EXTERNAL;
-```
-
-The compression method is set per column, either `pglz` or `lz4`. `lz4` needs a PostgreSQL build with `--with-lz4`.
-
-```sql
-ALTER TABLE support_tickets ALTER COLUMN conversation SET COMPRESSION lz4;
-```
-
-A column with no compression method of its own uses the `default_toast_compression` setting. To check it and change it for the current session:
-
-```sql
-SHOW default_toast_compression;
-SET default_toast_compression = 'lz4';
-```
-
-Neither `ALTER TABLE` command rewrites the table. They apply to values written after the change, and existing values keep their current storage and compression until they are written again ([ALTER TABLE documentation](https://www.postgresql.org/docs/current/sql-altertable.html)).
 
 ## Why Unchanged TOAST Values Go Missing in CDC
 
@@ -97,23 +80,21 @@ Whether the consumer can still recover the value depends on the table's replica 
 | `FULL` | Every column of the row | Sent in the old row |
 | `NOTHING` | None | `UPDATE` and `DELETE` fail on a table published for them |
 
-Unless you change it, every table you create uses `DEFAULT`. There's a catch for tables without a primary key: under `DEFAULT` they have nothing to identify a row by, so they behave like `NOTHING`. If such a table is in a publication that replicates updates and deletes, PostgreSQL refuses to run an `UPDATE` or `DELETE` on it.
-
-That's exactly what happened to the ticket. `support_tickets` uses the default replica identity, so the `UPDATE` that changed only `status` arrived with `conversation` left out. Nothing is lost in PostgreSQL itself, because the value is still in the TOAST table: it's missing only from the change event.
+Unless you change it, every table you create uses `DEFAULT`. That's exactly what happened to the ticket. `support_tickets` uses the default replica identity, so the `UPDATE` that changed only `status` arrived with `conversation` left out. 
 
 ### Every WAL-based CDC tool sees this
 
-This is a PostgreSQL behaviour, not a limit of one tool. Every CDC tool that reads the WAL gets the same change event and has to decide what to write in that column. Debezium, for example, writes the placeholder `__debezium_unavailable_value` by default.```
+This is a PostgreSQL behaviour, not a limit of one tool. Every CDC tool that reads the WAL gets the same change event and has to decide what to write in that column. Debezium, for example, writes the placeholder `__debezium_unavailable_value` by default.
 
 ## What OLake Go Writes by Default
 
-So what lands in the `conversation` column when the pipeline is OLake Go?
+So what lands in the `conversation` column when the data is synced using OLake Go?
 
 OLake Go reads changes through `pgoutput`. When a column arrives marked as an unchanged TOAST value and the WAL holds no old value for it, OLake Go writes the string `__olake_unavailable_value__` in that column.
 
-If the table uses `REPLICA IDENTITY FULL`, OLake Go takes the value from the old row in the WAL instead, so no placeholder is written. For every other table, OLake Go logs a warning when it first sees the table in the change stream, saying its replica identity is not `FULL` and unchanged TOAST values may be lost.
+If the table uses `REPLICA IDENTITY FULL`, the WAL carries the whole old row, including the unchanged value. OLake Go takes the value from the old row in the WAL instead, so no placeholder is written. For every other table, OLake Go logs a warning when it first sees the table in the change stream, saying its replica identity is not `FULL` and unchanged TOAST values may be lost.
 
-In the Iceberg table, the placeholder then replaces the real value in the current version of the row. A query on that column returns `__olake_unavailable_value__`, not the thread that is still stored in PostgreSQL, so that's the string the morning query finds in `conversation`.
+In the Iceberg table, the placeholder then replaces the real value in the current version of the row. A query on that particular row returns `__olake_unavailable_value__`, not the thread that is still stored in PostgreSQL, so that's the string the morning query finds in `conversation`.
 
 ## Two Ways to Keep Unchanged TOAST Values
 
@@ -127,7 +108,7 @@ ALTER TABLE support_tickets REPLICA IDENTITY FULL;
 
 Its downsides:
 
-- Every `UPDATE` and `DELETE` writes the whole old row to the WAL, large values included.
+- Every `UPDATE` and `DELETE` writes the whole old row to the WAL, large values included, so the WAL grows faster.
 - It changes your production database, and needs `ALTER TABLE` rights on each table.
 
 ### 2. Preserve TOAST Values
@@ -146,6 +127,7 @@ The idea is simple: if OLake Go has synced the row before, the Iceberg table alr
 1. **PostgreSQL flags the column.** In the WAL, the `UPDATE` marks `conversation` with `u`: an unchanged TOAST value, not sent.
 2. **OLake Go finds the row.** It looks up the row's `_olake_id` in its table index, which records the data file and position of every row in Iceberg.
 3. **OLake Go fills the gap.** It reads the previous value from that row and writes it in place of the placeholder.
+
 ```mermaid
 flowchart LR
     WAL[("PostgreSQL WAL")] -->|"UPDATE with column marked u"| SRC["OLake Go Postgres source<br/>marks the column unavailable"]
@@ -170,14 +152,7 @@ For the same reason, the feature works only in Upsert mode. The previous value i
 OLake Go can fill a value only if the destination holds a real one for that row. The placeholder stays in these cases:
 
 - The row was never written to the destination with that value, for example a row that existed before a CDC Only sync started and was not part of a full load.
-- The previous value in the destination is itself the placeholder.
-- The row was deleted earlier in the same sync.
-
-At the end of a sync, each writer thread logs how many values it filled and how many it could not:
-
-```text
-Thread[<thread id>]: recovered <n> unavailable column value(s), read <n> from the destination table, <n> could not be recovered
-```
+- The previous value in the destination is itself the placeholder, for example from an earlier update to that row in CDC Only mode.
 
 ### What it costs
 
@@ -232,7 +207,6 @@ Same table, same update, with the toggle on. This time the ticket says `closed`,
 
 - **The table already uses `REPLICA IDENTITY FULL`.** PostgreSQL sends the full row, so there is nothing to fill.
 - **The stream runs in append mode, or your query engine needs equality deletes.** The feature works only with Upsert and with positional deletes or deletion vectors.
-- **You need full rows for deleted records.** Deletes still carry only the primary key, so use `REPLICA IDENTITY FULL` on those tables.
 - **The source already has syncs and the setting is off.** Rows synced earlier already hold the placeholder, and turning the setting on later does not bring them back. Create a new source instead.
 
 ## Conclusion
