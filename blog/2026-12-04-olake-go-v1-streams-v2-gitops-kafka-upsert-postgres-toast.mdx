@@ -1,0 +1,245 @@
+---
+slug: olake-go-v1-release
+title: "OLake Go v1.0: Streams V2, GitOps, and Kafka Upsert, Postgres TOAST Handling"
+description: "OLake Go v1.0: Streams V2 splits discovery from stream selection, GitOps makes pipeline changes reviewable, plus Kafka Upsert and Postgres TOAST."
+date: 2026-12-04
+authors: [jay]
+tags: [olake-go, product-updates, iceberg, kafka, postgres, cdc, gitops]
+image: /img/blog/cover/olake-go-v1-cover.webp
+promote: true
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![OLake Go v1.0 release banner](/img/blog/cover/olake-go-v1-cover.webp)
+
+Your Postgres job already syncs the `orders` table into Iceberg, and now you need to add the `refunds` table too. In Streams V1, that means editing `streams.json`, a single file that holds both your sync settings and the full list of tables and columns that discovery found. To add one table, you first have to work out which entries control the running sync and which are only a record of what exists in the database.
+
+OLake Go v1.0 introduced Streams V2 to separate those two jobs. Rerun discovery for a job already using Streams V2 and the new table shows up in the discovered list. It won’t start syncing until you add it to the selected list. The orders table can keep syncing with the same settings.
+
+## What is OLake Go?
+
+OLake Go is an Apache 2.0 open-source ingestion engine for replicating data from operational databases, Kafka, and S3 into Apache Iceberg or Parquet. It supports full refresh, incremental sync, and change data capture where the source allows it. OLake Go handles extraction and loading; transformation remains outside the ingestion path.
+
+Teams can run it through the CLI, Docker Compose, or Kubernetes. OLake Go writes Iceberg tables or Parquet files. Compatible query engines read the destination and handle analytics independently.
+
+## What OLake Go Achieved Before v1.0
+
+Before the v1.0 release, OLake Go had already moved beyond an early connector project:
+
+- **Eight source types:** PostgreSQL, MySQL, MongoDB, Microsoft SQL Server, Oracle, DB2, Kafka, and S3, with sync modes determined by each source’s capabilities.
+- **Published billion-row tests:** the OLake Go PostgreSQL benchmark processed 4.01 billion rows into Iceberg in 1.91 hours at 580,113 rows per second on an Azure Standard D64ls v5 VM, as of January 30, 2026.
+- **CDC at production scale:** In the same published benchmark set, OLake Go processed 50 million PostgreSQL changes in 15 minutes at 55,555 rows per second.
+- **A growing open-source community:** The OLake community reports more than 800 members, 35 contributors, 500 pull requests, and 150 resolved issues.
+- **An open lakehouse scope:** Data written by OLake Go can be queried from every query engine and warehouse, and it works with every catalog in the Iceberg ecosystem. That's because it writes both Iceberg v2 (positional and equality deletes) and v3 (deletion vectors) format.
+
+See the [ingestion benchmark methodology](/docs/benchmarks/ingestion/) for the hardware, datasets, dates, and limitations.
+
+## What Shipped Before, During, and After OLake Go v1.0?
+
+With Streams V2, discovery and stream selection live in separate files. You maintain the stream selections and settings in `selected_streams.json`, while OLake Go writes the discovered schema to `available_streams.json`.
+
+In Q3 2026, OLake Go v0.9 added support for XML files in the S3 source and let users discover only the Kafka topics that match a regular expression. Kafka Upsert was available by OLake Go v0.12.1.
+
+In Q4, Streams V2 arrived in OLake Go v1.0 in October. GitOps followed the v1.0 milestone, and OLake Go v1.2 added PostgreSQL TOAST preservation in November.
+
+The [v1.0 release notes](/docs/release/ingestion/v1.0.0/) contain the complete list of changes.
+
+## 1. Streams V2: Edit the File That Contains Your Decisions
+
+In Streams V1, `streams.json` held the full discovered schema for every stream, as well as your selections and settings.
+
+Editable settings were spread across two sections. `sync_mode` and `cursor_field` appeared inside the larger `streams` objects, while `partition_regex` and `normalization` lived under `selected_streams`.
+
+As the schema grew, the file became cumbersome to maintain.
+
+[Streams V2](/docs/install/docker-cli/#streams-config) separates what OLake Go discovers from what you maintain:
+
+| **File** | **What it contains** | **Who changes it** |
+| --- | --- | --- |
+| `available_streams.json` | Every stream and its discovered schema, supported modes, keys, and cursor candidates | OLake Go during discovery; read-only for you |
+| `selected_streams.json` | The streams to sync and their per-stream settings | OLake Go creates the first copy; you maintain it |
+
+For example, a selection can now live in a small file like this. The names and settings below are illustrative:
+
+```json
+{
+  "selected_streams": {
+    "public": [
+      {
+        "stream_name": "orders",
+        "sync_mode": "cdc",
+        "partition_regex": ""
+      }
+    ]
+  }
+}
+```
+
+The practical difference is that your choices live in one file.
+
+You leave `available_streams.json` to discovery and edit `selected_streams.json` when you change which streams sync or how they sync. A teammate can inspect the `orders` selection without searching through the complete discovered schema.
+
+```text
+Re-discover
+  → available_streams.json: orders and refunds discovered
+  → selected_streams.json: orders remains selected
+  → streams.json: legacy compatibility output
+```
+
+*Figure 1. Re-discovery writes available_streams.json, selected_streams.json, and the legacy streams.json. Refunds is discovered but must be selected explicitly.*
+
+If you still use [Streams V1](/docs/core/configs/streams-legacy/), you do not have to migrate immediately. The legacy `streams.json` format remains supported for now, although it is deprecated.
+
+The [Streams V2 migration guide](/docs/core/configs/streams-migration/) covers the CLI flag changes and explains how to keep existing selections when you run discovery again.
+
+## 2. GitOps: Make a Pipeline Change Reviewable
+
+[GitOps for OLake Go](/docs/install/gitops/) lets you define sources, destinations, jobs, and stream selections as code instead of configuring each one through the UI.
+
+The definitions can live in a Git repository or local folder. When they reach the watched location, OLake UI applies the changes to the live pipeline.
+
+The documented minimum versions are:
+
+- OLake Go 1.0.0
+- OLake UI 0.9.0
+- OLake Worker 0.5.0
+- OLake Helm Chart 0.0.34 (Only required if using Kubernetes)
+
+The deployment determines how those definitions arrive.
+
+With [Docker Compose](/docs/install/gitops/docker/), OLake UI watches a mounted folder of JSON files. That folder can be a Git checkout.
+
+With [Kubernetes](/docs/install/gitops/kubernetes/), a tool such as Argo CD or Flux applies labelled ConfigMaps and, for sources or destinations, Secrets from your repository. OLake UI watches those Kubernetes objects.
+
+![GitOps workflow from a reviewed change to a watched folder or Kubernetes objects](/img/blog/2026/4/gitops-workflow.webp)
+
+*Figure 2. A reviewed job change must reach the watched files or Kubernetes objects before OLake UI applies the definition for the OLake Go job.*
+
+For Docker Compose, mount the configuration folder and set `OLAKE_GITOPS_MODE` to `file`:
+
+```yaml
+services:
+  olake-ui:
+    environment:
+      OLAKE_GITOPS_MODE: file
+    volumes:
+      - ./olake-gitops:/etc/olake/gitops
+```
+
+A runnable setup needs four definitions:
+
+```text
+olake-gitops/
+├── source.json
+├── destination.json
+├── job.json
+└── streams.json
+```
+
+OLake UI can read these files in any order. However, it will not create the job until the referenced source, destination, and streams are present.
+
+The following `olake-gitops/job.json` is illustrative. Replace the project ID and object names with values from your deployment, and provide matching source, destination, and streams files:
+
+```json
+{
+  "kind": "job",
+  "projectId": "YOUR_PROJECT_ID",
+  "userId": 1,
+  "name": "orders_to_iceberg",
+  "source": "postgres_orders",
+  "destination": "iceberg_lake",
+  "frequency": "0 */4 * * *",
+  "activate": true
+}
+```
+
+The `streams.json` GitOps object identifies the job and contains the `selected_streams` configuration that determines what to sync and how.
+
+A schedule change from every six hours to every four hours becomes a one-line change in `frequency`:
+
+```diff
+- "frequency": "0 */6 * * *",
++ "frequency": "0 */4 * * *",
+```
+
+**Keep credentials out of the repository.** GitOps supports secret references for source and destination configurations, so the reviewed file can point to a secret instead of containing its value.
+
+Also note the reconciliation boundary: removing a file does **not** delete its OLake object. Read the [Docker Compose GitOps guide](/docs/install/gitops/docker/) before using this as a production setup.
+
+## 3. Kafka to Iceberg Upsert: What Happens When a Key Appears More Than Once?
+
+Kafka retains messages as events. Some Iceberg tables need every event, while others need only the latest state of each entity.
+
+Suppose an `orders` topic emits:
+
+```json
+{"id": 42, "quantity": 10}
+```
+
+Later, it emits:
+
+```json
+{"id": 42, "quantity": 15}
+```
+
+In **Append mode**, both messages become rows.
+
+| **`Mode`** | **`ID`** | **`Quantity`** |
+| --- | --- | --- |
+| `Append` | `42` | `10` |
+| `Append` | `42` | `15` |
+
+In **Upsert mode**, you configure `id` as the deduplication key. The later message replaces the earlier row in the table’s logical view. A query for `id = 42` then returns `quantity = 15`.
+
+| **`Mode`** | **`ID`** | **`Quantity`** |
+| --- | --- | --- |
+| `Upsert` | `42` | `15` |
+
+
+OLake Go reads Kafka topics on a schedule, commits the Iceberg snapshot, and then commits the consumed offsets.
+
+A new consumer group can read only the messages Kafka still retains. Retention therefore limits the first sync and any later replay. [See how Kafka messages reach Apache Iceberg](/docs/integrations/kafka-to-iceberg/#how-kafka-messages-reach-apache-iceberg-here).
+
+Kafka Upsert is supported from OLake Go v0.12.1 and OLake UI v0.7.1. Use it when messages have a stable entity key and the Iceberg table should hold the current state.
+
+For tombstone deletes, the [Kafka Upsert Behavior reference](/docs/connectors/kafka/#upsert-behavior) is narrower: a null-valued message deletes a row only when `_kafka_key` is the single deduplication key and the message key is non-null.
+
+Check the delete format your Iceberg readers support before choosing Upsert.
+
+## 4. PostgreSQL CDC and TOAST: An Unchanged Value Is Not a Null Value
+
+PostgreSQL stores large values, such as long text or JSON, outside the main row using TOAST.
+
+During logical replication, an `UPDATE` that leaves a TOAST column unchanged can omit that value from the WAL record unless the table uses `REPLICA IDENTITY FULL`.
+
+OLake Go marks the missing value as `__olake_unavailable_value__`, distinguishing it from a column explicitly set to null.
+
+The **`preserve_toast_values`** option was added in the [OLake Go v1.2 release line](/docs/release/ingestion/v1.2.0/), after v1.0.
+
+For PostgreSQL CDC, it reads the row’s previous value from the destination Iceberg table and writes that value in place of the placeholder. The unchanged column keeps its last real value.
+
+The option is off by default and must be set when creating the source, before the first `discover`.
+
+For example, suppose an `orders` row has a large `details` JSON field and an update changes only `status`.
+
+Without preservation, `details` lands as `__olake_unavailable_value__`.
+
+With preservation enabled, OLake Go fills in the `details` value already stored in Iceberg.
+
+Test this update before treating the CDC job as finished. The [PostgreSQL connector guide](/docs/connectors/postgres/) lists the version and update-type requirements.
+
+## What Should You Try First?
+
+Start with one pipeline whose configuration you already understand.
+
+1. **Streams V2:** Compare the legacy `streams.json` with `available_streams.json` and `selected_streams.json`. Rerun discovery, confirm the new tables appear in `available_streams.json`, and add the tables you want to sync to `selected_streams.json`.
+2. **GitOps:** Submit a small job-setting change in a pull request. After deployment, confirm that the updated definition reached the watched files or Kubernetes resources.
+3. **Kafka Upsert:** Send two messages with the same key and different values. After the sync, query the Iceberg table and verify that it returns one row with the later value.
+4. **PostgreSQL TOAST:** With TOAST preservation enabled, update a row without changing its large TOAST column. After the sync, confirm that the Iceberg table still shows the previous value for that column.
+
+Which issue has been harder to catch in your own pipeline: a stream setting buried in configuration, repeated Kafka keys changing the table’s state, or an unchanged TOAST value missing from an update?
+
+Share the case and how you checked the Iceberg table in the comments. If this gives you a useful test to try, give the post a like so other data engineers can find it.
+
+<BlogCTA />
