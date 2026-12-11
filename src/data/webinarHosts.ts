@@ -216,5 +216,33 @@ export const HOSTS = {
         image: "/img/authors/brenna-buuck.webp",
         linkedin: "https://www.linkedin.com/in/brennabuuck/",
     },
+    ANKIT_SHARMA: {
+        name: "Ankit Sharma",
+        role: "Lead Engineer @ OLake",
+        bio: "Ankit is a Lead Engineer and maintainer of OLake. He works on how OLake writes Apache Iceberg tables, including the delete files that keep one table readable from every query engine.",
+        image: "/img/authors/ankit.webp",
+        linkedin: "https://www.linkedin.com/in/hashcode-ankit/",
+    },
+    SHRESHTHA_GUPTA: {
+        name: "Shreshtha Gupta",
+        role: "Developer Advocate @ OLake",
+        bio: "Shreshtha is a Developer Advocate at OLake, working with the community on open-source data replication into Apache Iceberg.",
+        image: "/img/authors/shreshtha-gupta.webp",
+        linkedin: "https://www.linkedin.com/in/shreshthakumargupta/",
+    },
+    VISHAL_M: {
+        name: "Vishal M",
+        role: "Backend Engineer @ OLake",
+        bio: "Vishal is a Backend Engineer and maintainer of OLake, working on OLake Go and its connectors.",
+        image: "/img/authors/vishal.webp",
+        linkedin: "https://www.linkedin.com/in/vishal-m0509/",
+    },
+    SAKSHAM_SAMARTH: {
+        name: "Saksham Samarth",
+        role: "Backend Engineer @ OLake",
+        bio: "Saksham is a Backend Engineer at OLake, working on OLake Go and OLake Fusion.",
+        image: "/img/authors/saksham-samarth.webp",
+        linkedin: "https://www.linkedin.com/in/saksham-samarth/",
+    },
 };
 
