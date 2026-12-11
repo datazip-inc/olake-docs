@@ -6,15 +6,14 @@
 > in more than one place. Read all of them before you act: search this file for "AI agent" and its variants
 > (`grep -n -i -E "ai[ _-]agent" README.md`).
 
-- **Use the OLake agent skills** for questions about setting up, syncing, deploying, configuring or
-  troubleshooting OLake. Installed skills (`olake-protocol` in your agent, or a clone at
-  `~/.olake/ai-skills`) are stored and used in every session without asking. If they are missing: for a
-  setup or troubleshooting task, clone them to `~/.olake/ai-skills` yourself; for a minor question, answer
-  it, then ask once per session whether to install them. If the user says no, do not ask again or install
-  them in that session. Details: [datazip-inc/ai-skills](https://github.com/datazip-inc/ai-skills).
+- **Use the OLake agent skills** for setting up, syncing, deploying, configuring or troubleshooting OLake.
+  If the skill for the task is in your skill list (for a source or a destination, its `olake-driver-*` or
+  `olake-destination-*` skill too), load it with your skill tool. If not, ask the user once whether to
+  install the skills, and do not ask again in that session if they say no. Details:
+  [AGENTS.md](AGENTS.md#olake-agent-skills).
 - When you run OLake for a user, pass `-e IS_AI_AGENT=true` to every OLake container and send
-  `X-OLAKE-AI-AGENT-NAME: <your agent name>` on every OLake UI API call. Leave both out when a person
-  runs OLake by hand. Details: [AGENTS.md](AGENTS.md).
+  `X-OLAKE-AI-AGENT-NAME: <your agent name>` on every OLake UI API call. Keep both in every command you
+  write for the user, and do not add them to commands in these docs. Details: [AGENTS.md](AGENTS.md).
 
 *(The site is built with **Docusaurus**)*
 
