@@ -18,17 +18,31 @@ function loadTurnstile(): Promise<void> {
   return script
 }
 
-function turnstileToken(siteKey: string): Promise<string> {
+const CLOSED = 'The robot check was closed. Please ask again.'
+
+let closeShown: (() => void) | undefined
+
+function turnstileToken(
+  siteKey: string,
+  host: HTMLElement | null,
+  signal: AbortSignal
+): Promise<string> {
   const turnstile = (window as any).turnstile
   return new Promise((resolve, reject) => {
+    if (signal.aborted || !host?.isConnected) return reject(new Error(CLOSED))
     const box = document.createElement('div')
-    box.style.cssText = 'position:fixed;right:20px;bottom:84px;z-index:10001'
-    document.body.appendChild(box)
+    box.style.cssText = 'display:flex;justify-content:center;padding:12px 12px 0'
+    host.appendChild(box)
     const finish = (settle: () => void) => {
+      closeShown = undefined
+      signal.removeEventListener('abort', close)
       turnstile.remove(id)
       box.remove()
       settle()
     }
+    const close = () => finish(() => reject(new Error(CLOSED)))
+    closeShown = close
+    signal.addEventListener('abort', close)
     const id = turnstile.render(box, {
       'sitekey': siteKey,
       'appearance': 'interaction-only',
@@ -38,13 +52,22 @@ function turnstileToken(siteKey: string): Promise<string> {
   })
 }
 
+export function closeCaptcha(): void {
+  closeShown?.()
+}
+
 export function forgetPass(): void {
   try {
     sessionStorage.removeItem(STORAGE_KEY)
   } catch {}
 }
 
-export async function getPass(apiUrl: string, siteKey: string): Promise<string | undefined> {
+export async function getPass(
+  apiUrl: string,
+  siteKey: string,
+  host: () => HTMLElement | null,
+  signal: AbortSignal
+): Promise<string | undefined> {
   if (!siteKey) return undefined
   try {
     const saved = sessionStorage.getItem(STORAGE_KEY)
@@ -54,7 +77,7 @@ export async function getPass(apiUrl: string, siteKey: string): Promise<string |
   const response = await fetch(`${apiUrl}/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: await turnstileToken(siteKey) })
+    body: JSON.stringify({ token: await turnstileToken(siteKey, host(), signal) })
   })
   if (!response.ok) throw new Error("Couldn't confirm that you are not a robot. Please try again.")
   const { pass } = await response.json()

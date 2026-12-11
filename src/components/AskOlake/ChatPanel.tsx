@@ -27,6 +27,7 @@ import {
   PiChatCircle
 } from 'react-icons/pi'
 import { useAskOlake, type Source } from './useAskOlake'
+import { closeCaptcha } from './captcha'
 import { redactSecrets } from '../../../ask-olake/src/redact'
 
 const SUGGESTIONS = [
@@ -352,8 +353,9 @@ function Panel({
   onPendingQuestionHandled
 }: ChatPanelProps) {
   const [restore] = useState(!pendingQuestion)
+  const captchaRef = useRef<HTMLDivElement>(null)
   const { turns, isLoading, error, ask, stop, vote, conversations, newChat, open, remove } =
-    useAskOlake(apiUrl, restore, captchaSiteKey)
+    useAskOlake(apiUrl, restore, captchaSiteKey, captchaRef)
 
   const [question, setQuestion] = useState('')
   const [showHistory, setShowHistory] = useState(false)
@@ -387,6 +389,7 @@ function Panel({
 
   useEffect(() => {
     if (isOpen) inputRef.current?.focus()
+    else closeCaptcha()
   }, [isOpen])
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
@@ -745,6 +748,7 @@ function Panel({
         }}
         className='flex shrink-0 flex-col border-0 border-t border-solid border-olake-line'
       >
+        <div ref={captchaRef} />
         <div className='flex items-center gap-[8px] p-[12px]'>
           <input
             ref={inputRef}

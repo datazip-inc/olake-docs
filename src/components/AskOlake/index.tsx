@@ -89,19 +89,24 @@ export default function AskOlake() {
     }
   }, [apiUrl, open, close, ask])
 
+  useEffect(() => {
+    if (!apiUrl) return
+    const root = document.documentElement
+    root.setAttribute('data-ask-olake', '')
+    return () => root.removeAttribute('data-ask-olake')
+  }, [apiUrl])
+
   if (!apiUrl || !isReady) return null
 
   return (
     <div
       className={clsx(
         'fixed print:hidden',
-        isOpen ? 'z-[9999]' : 'z-[199]',
+        isOpen ? 'z-[250]' : 'z-[39]',
         isMobile ? 'right-[16px] bottom-[16px]' : 'right-[20px] bottom-[20px]',
         !isMobile && 'flex flex-col items-end gap-[12px]'
       )}
     >
-      <style>{'button.theme-back-to-top-button { bottom: 84px; }'}</style>
-
       {hasOpened && (
         <PanelBoundary onError={onPanelError}>
           <Suspense fallback={null}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { forgetPass, getPass } from './captcha'
 
 export type Source = { url: string; title: string }
@@ -64,7 +64,12 @@ function storeAll(conversations: Conversation[]): void {
 
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 
-export function useAskOlake(apiUrl: string, restore: boolean, captchaSiteKey = '') {
+export function useAskOlake(
+  apiUrl: string,
+  restore: boolean,
+  captchaSiteKey: string,
+  captchaHost: RefObject<HTMLElement | null>
+) {
   const [conversations, setConversations] = useState(loadAll)
   const [latest] = useState(() => (restore ? conversations[0] : undefined))
   const [turns, setTurns] = useState<Turn[]>(latest?.turns ?? [])
@@ -141,7 +146,12 @@ export function useAskOlake(apiUrl: string, restore: boolean, captchaSiteKey = '
               question,
               history,
               summary: memory.current.summary,
-              pass: await getPass(apiUrl, captchaSiteKey)
+              pass: await getPass(
+                apiUrl,
+                captchaSiteKey,
+                () => captchaHost.current,
+                controller.signal
+              )
             }),
             signal: controller.signal
           })
