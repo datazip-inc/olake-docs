@@ -94,7 +94,7 @@ OLake Go reads changes through `pgoutput`. When a column arrives marked as an un
 
 If the table uses `REPLICA IDENTITY FULL`, the WAL carries the whole old row, including the unchanged value. OLake Go takes the value from the old row in the WAL instead, so no placeholder is written. For every other table, OLake Go logs a warning when it first sees the table in the change stream, saying its replica identity is not `FULL` and unchanged TOAST values may be lost.
 
-In the Iceberg table, the placeholder then replaces the real value in the current version of the row. A query on that particular row returns `__olake_unavailable_value__`, not the thread that is still stored in PostgreSQL, so that's the string the morning query finds in `conversation`.
+In the Iceberg table, the placeholder then replaces the real value in the current version of the row. A query on that particular row returns `__olake_unavailable_value__` for the TOASTed column, not the thread that is still stored in PostgreSQL, so that's the string the morning query finds in `conversation`.
 
 ## Two Ways to Keep Unchanged TOAST Values
 
@@ -129,7 +129,7 @@ The idea is simple: if OLake Go has synced the row before, the Iceberg table alr
 3. **OLake Go fills the gap.** It reads the previous value from that row and writes it in place of the placeholder.
 
 ```mermaid
-flowchart LR
+flowchart TD
     WAL[("PostgreSQL WAL")] -->|"UPDATE with column marked u"| SRC["OLake Go Postgres source<br/>marks the column unavailable"]
     SRC --> W["Iceberg writer"]
     W --> M{"Written earlier<br/>in this sync?"}
@@ -149,10 +149,7 @@ For the same reason, the feature works only in Upsert mode. The previous value i
 
 ### When the placeholder still appears
 
-OLake Go can fill a value only if the destination holds a real one for that row. The placeholder stays in these cases:
-
-- The row was never written to the destination with that value, for example a row that existed before a CDC Only sync started and was not part of a full load.
-- The previous value in the destination is itself the placeholder, for example from an earlier update to that row in CDC Only mode.
+OLake Go can fill a value only if the destination holds a real one for that row. With CDC Only, a row that existed before the sync started was never written, because full load was never triggered. Its first update writes the placeholder, and later updates that leave the large value unchanged copy that placeholder forward.
 
 ### What it costs
 
@@ -181,7 +178,7 @@ With the CLI, set `preserve_toast_values` to `true` in `update_method` before yo
 }
 ```
 
-`discover` then lists only `pos` and `dv` in `available_update_types` for each stream. The CLI does not block a later change to `source.json`, but changing the setting after syncs have run leaves the earlier rows inconsistent with the new ones. See [Preserving TOAST Values](/docs/connectors/postgres/#toast-columns-preserve) in the Postgres connector docs for the full rules.
+`discover` then lists only `pos` and `dv` in `available_update_types`, and only `upsert` in `available_writes_modes` for each stream. The CLI does not block a later change to `source.json`, but changing the setting after syncs have run leaves the earlier rows inconsistent with the new ones. See [Preserving TOAST Values](/docs/connectors/postgres/#toast-columns-preserve) in the Postgres connector docs for the full rules.
 
 ## Let's See It: The Ticket Table With and Without Preserve TOAST Values
 
