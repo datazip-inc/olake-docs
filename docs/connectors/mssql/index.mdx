@@ -53,66 +53,34 @@ GRANT VIEW DATABASE PERFORMANCE STATE TO <olake_user>;
 
 ### CDC Prerequisites
 
-To use CDC with OLake Go, you must enable CDC on both the database and individual tables you want to capture.
+To use CDC with OLake Go, SQL Server Agent must be running, CDC must be enabled on the database and on each table, and the user needs read access to the change data.
 
 :::info
 CDC change tables retain events for **3 days** by default (configurable via `sys.sp_cdc_change_job`). Reducing retention raises the risk of losing unconsumed events during downtime; if events expire before processing, a **full backfill** is required to restore consistency. It is recommended to **increase or adjust the retention period** based on your workload and recovery requirements.
 :::
 
-#### 1. Required Permissions
+#### 1. Make sure SQL Server Agent is running
 
-The database user must have permission to read CDC-related metadata. Grant the following depending on your SQL Server version:
+SQL Server Agent runs the capture job that copies changes from the transaction log into the change tables. Without it, CDC can be enabled but the change tables stay empty. Check it with:
 
-<Tabs>
-<TabItem value="sql-2016-2019" label="SQL Server 2017-2019" default>
+```sql
+SELECT status_desc FROM sys.dm_server_services
+WHERE servicename LIKE 'SQL Server Agent%';
+```
+
+The result should be `Running`. 
+
+#### 2. Create the login 
+
+Run the steps below as a login with the `sysadmin` role.
 
 ```sql
 USE master;
-CREATE LOGIN <olake_user> WITH PASSWORD = <password>;
+CREATE LOGIN <olake_user> WITH PASSWORD = '<password>';
 CREATE USER <olake_user> FOR LOGIN <olake_user>;
-
-USE <DATABASE>;
-CREATE USER <olake_user> FOR LOGIN <olake_user>;
--- The following grants access to the `dbo` schema.
--- If your tables reside in different schemas, run an equivalent GRANT statement for each.
-GRANT SELECT ON SCHEMA :: dbo TO <olake_user>;
-GRANT SELECT ON SCHEMA :: cdc TO <olake_user>;
-GRANT VIEW DATABASE STATE TO <olake_user>;
-
-USE msdb;
-CREATE USER <olake_user> FOR LOGIN <olake_user>;
--- The following grants access to the `dbo` schema.
--- If your tables reside in different schemas, run an equivalent GRANT statement for each.
-GRANT SELECT ON dbo.cdc_jobs TO <olake_user>;
 ```
 
-</TabItem>
-<TabItem value="sql-2022" label="SQL Server 2022 or later">
-
-```sql
-USE master;
-CREATE LOGIN <olake_user> WITH PASSWORD = <password>;
-CREATE USER <olake_user> FOR LOGIN <olake_user>;
-
-USE <DATABASE>;
-CREATE USER <olake_user> FOR LOGIN <olake_user>;
--- The following grants access to the `dbo` schema.
--- If your tables reside in different schemas, run an equivalent GRANT statement for each.
-GRANT SELECT ON SCHEMA :: dbo TO <olake_user>;
-GRANT SELECT ON SCHEMA :: cdc TO <olake_user>;
-GRANT VIEW DATABASE PERFORMANCE STATE TO <olake_user>;
-
-USE msdb;
-CREATE USER <olake_user> FOR LOGIN <olake_user>;
--- The following grants access to the `dbo` schema.
--- If your tables reside in different schemas, run an equivalent GRANT statement for each.
-GRANT SELECT ON dbo.cdc_jobs TO <olake_user>;
-```
-
-</TabItem>
-</Tabs>
-
-#### 2. Enable CDC on Database
+#### 3. Enable CDC on Database
 
 Connect to your SQL Server database using Microsoft SQL Server Management Studio or your preferred client, then run:
 
@@ -127,24 +95,68 @@ For hosted cloud provider versions of SQL Server, use these commands instead:
 - **Google Cloud SQL**: `EXEC msdb.dbo.gcloudsql_cdc_enable_db '<DATABASE>';`
 :::
 
-#### 3. Enable CDC on Tables
+#### 4. Enable CDC on Tables
 
 After enabling CDC on the database, enable it on each table you want to capture changes from:
 
 ```sql
-EXEC sys.sp_cdc_enable_table 
-    @source_schema = 'schema_name', 
-    @source_name = 'my_table', 
-    @role_name = 'my_role', 
+USE <DATABASE>;
+EXEC sys.sp_cdc_enable_table
+    @source_schema = 'dbo',
+    @source_name = 'my_table',
+    @role_name = NULL,
     @capture_instance = 'dbo_my_table';
 ```
 
 - `@source_schema`: The schema name (typically `'dbo'`)
 - `@source_name`: The table name
-- `@role_name`: The database role that controls access to the change data
+- `@role_name`: `NULL` lets any user with `SELECT` on the `cdc` schema read the change data. If you set a role name, SQL Server creates that role and only its members can read the changes, so add the user (created in step 2) to it with `ALTER ROLE <role_name> ADD MEMBER <olake_user>;`
 - `@capture_instance`: Optional name for the CDC capture instance (defaults to schema_table if not specified)
 
-#### 4. Handling DDL Alterations to Source Tables
+#### 5. Grant Permissions
+
+Run this after steps 3 and 4. The `cdc` schema and the `msdb.dbo.cdc_jobs` table only exist once CDC is enabled.
+
+<Tabs>
+<TabItem value="sql-2016-2019" label="SQL Server 2017-2019" default>
+
+```sql
+USE <DATABASE>;
+CREATE USER <olake_user> FOR LOGIN <olake_user>;
+-- The following grants access to the `dbo` schema.
+-- If your tables reside in different schemas, run an equivalent GRANT statement for each.
+GRANT SELECT ON SCHEMA :: dbo TO <olake_user>;
+GRANT SELECT ON SCHEMA :: cdc TO <olake_user>;
+GRANT VIEW DATABASE STATE TO <olake_user>;
+
+USE msdb;
+CREATE USER <olake_user> FOR LOGIN <olake_user>;
+-- Lets OLake read the capture job settings.
+GRANT SELECT ON dbo.cdc_jobs TO <olake_user>;
+```
+
+</TabItem>
+<TabItem value="sql-2022" label="SQL Server 2022 or later">
+
+```sql
+USE <DATABASE>;
+CREATE USER <olake_user> FOR LOGIN <olake_user>;
+-- The following grants access to the `dbo` schema.
+-- If your tables reside in different schemas, run an equivalent GRANT statement for each.
+GRANT SELECT ON SCHEMA :: dbo TO <olake_user>;
+GRANT SELECT ON SCHEMA :: cdc TO <olake_user>;
+GRANT VIEW DATABASE PERFORMANCE STATE TO <olake_user>;
+
+USE msdb;
+CREATE USER <olake_user> FOR LOGIN <olake_user>;
+-- Lets OLake read the capture job settings.
+GRANT SELECT ON dbo.cdc_jobs TO <olake_user>;
+```
+
+</TabItem>
+</Tabs>
+
+#### 6. Handling DDL Alterations to Source Tables {/* #handling-ddl-alterations */}
 
 In SQL Server, any schema evolution to the source table will not automatically cause it to be added to the CDC change table. The solution is to create a new **capture instance** which reflects the new state of the source table. 
 
@@ -173,7 +185,7 @@ ALTER ROLE db_owner ADD MEMBER [username];
 - **Columnstore indexes**: CDC cannot be enabled on tables with a clustered columnstore index. Starting with SQL Server 2016, it can be enabled on tables with a nonclustered columnstore index.
 - **Computed columns**: CDC doesn't support values for computed columns, even if defined as persisted. Computed columns included in a capture instance will always have a value of `NULL`. This is intended behavior, not a bug.
 
-#### 5. Using a Read-Only Secondary Replica
+#### 7. Using a Read-Only Secondary Replica
 
 To connect the MSSQL source to a read-only secondary replica, set the following JDBC URL parameter in the source configuration:
 
