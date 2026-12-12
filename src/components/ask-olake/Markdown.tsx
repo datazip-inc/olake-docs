@@ -3,6 +3,7 @@ import { Highlight, themes } from 'prism-react-renderer'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { PiCheck, PiCopy } from 'react-icons/pi'
+import { copyText } from '@site/src/lib/utils'
 
 const LANG_ALIASES: Record<string, string> = {
   js: 'javascript',
@@ -37,14 +38,12 @@ export function useCopy(): [boolean, (text: string) => void] {
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const copy = (text: string) => {
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => {
-        window.clearTimeout(timer.current)
-        setCopied(true)
-        timer.current = window.setTimeout(() => setCopied(false), COPIED_MS)
-      })
-      .catch(() => {})
+    copyText(text).then((ok) => {
+      if (!ok) return
+      window.clearTimeout(timer.current)
+      setCopied(true)
+      timer.current = window.setTimeout(() => setCopied(false), COPIED_MS)
+    })
   }
   return [copied, copy]
 }
