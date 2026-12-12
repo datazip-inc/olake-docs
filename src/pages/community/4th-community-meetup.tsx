@@ -16,7 +16,7 @@ const decks: Slide[] = [
   }
 ]
 
-const hosts = [HOSTS.PRIYANSH_KHODIYAR, HOSTS.SHUBHAM_SATISH_BALDAVA, HOSTS.ANKIT_KUMAR]
+const hosts = [HOSTS.PRIYANSH_KHODIYAR, HOSTS.SHUBHAM_SATISH_BALDAVA, HOSTS.ANKIT_SHARMA]
 
 const CommunityPage = () => {
   const communityData = {
