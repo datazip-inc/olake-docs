@@ -556,7 +556,7 @@ const ContributorProgramPage = () => {
           <PiLinkedinLogo aria-hidden='true' />
         </button>
 
-        <div className='h-[calc(100vh-8rem)] w-[400px] overflow-hidden rounded-l-[16px] border border-r-0 border-solid border-olake-line bg-olake-surface shadow-[var(--olake-shadow-menu)]'>
+        <div className='h-[calc(100vh-8rem-var(--ask-olake-gap,0px))] w-[400px] overflow-hidden rounded-l-[16px] border border-r-0 border-solid border-olake-line bg-olake-surface shadow-[var(--olake-shadow-menu)]'>
           <div className='border-0 border-b border-solid border-olake-line px-[20px] py-[16px]'>
             <h3 className='text-[16px] font-normal text-olake-ink'>Contributor Spotlights</h3>
             <p className='mt-[2px] text-[13px] text-olake-muted'>
@@ -594,7 +594,7 @@ const ContributorProgramPage = () => {
       <button
         type='button'
         onClick={() => setShowLinkedInPanel(!showLinkedInPanel)}
-        className='fixed right-[24px] bottom-[24px] z-40 flex h-[48px] w-[48px] cursor-pointer items-center justify-center rounded-full border border-solid border-olake-line bg-olake-surface text-[24px] text-[#0077b5] shadow-[var(--olake-shadow-menu)] md:hidden'
+        className='clear-of-ask-olake fixed right-[24px] bottom-[24px] z-40 flex h-[48px] w-[48px] cursor-pointer items-center justify-center rounded-full border border-solid border-olake-line bg-olake-surface text-[24px] text-[#0077b5] shadow-[var(--olake-shadow-menu)] md:hidden'
         aria-label='View contributor stories'
       >
         <PiLinkedinLogo aria-hidden='true' />
