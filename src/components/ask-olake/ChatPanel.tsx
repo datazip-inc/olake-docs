@@ -18,7 +18,7 @@ const SUGGESTIONS = [
   'Which compaction types does OLake Fusion offer?'
 ]
 
-const WELCOME = "Hi! I'm **AskOlake**. Ask me anything about OLake."
+const WELCOME = "Hi! I'm **Ask OLake**. Ask me anything about OLake."
 
 const HEADER_BUTTON =
   'flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[6px] border-0 ' +
@@ -59,7 +59,7 @@ function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelP
 
   const logRef = useRef<HTMLDivElement>(null)
   const lastQuestionRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const follow = useRef<'question' | 'bottom' | 'none'>('question')
   const scrolledTo = useRef(0)
@@ -124,7 +124,7 @@ function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelP
   return (
     <div
       role='dialog'
-      aria-label='AskOlake'
+      aria-label='Ask OLake'
       onKeyDown={(e) => {
         if (e.key === 'Escape') onClose()
       }}
@@ -160,7 +160,7 @@ function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelP
       <div className='flex shrink-0 items-center justify-between border-0 border-b border-solid border-olake-line bg-olake-surface-alt py-[10px] pr-[14px] pl-[26px]'>
         <div className='flex items-center gap-[6px]'>
           <PiSparkle className='text-olake-blue' size={16} />
-          <p className='m-0 text-[14px] font-semibold text-olake-ink'>AskOlake</p>
+          <p className='m-0 text-[14px] font-semibold text-olake-ink'>Ask OLake</p>
         </div>
         <div className='flex items-center gap-[4px]'>
           <button
@@ -207,7 +207,10 @@ function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelP
         onScroll={onLogScroll}
         aria-live='polite'
         aria-busy={isLoading}
-        className={clsx('flex-1 overflow-y-auto px-[16px] py-[14px]', showHistory && 'hidden')}
+        className={clsx(
+          'flex-1 overflow-y-auto overscroll-contain px-[16px] py-[14px]',
+          showHistory && 'hidden'
+        )}
       >
         <div key={chatKey} className='flex flex-col gap-[14px]'>
           <div className={clsx(ASSISTANT_BUBBLE, 'text-olake-text')}>

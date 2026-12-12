@@ -109,7 +109,7 @@ export default function AskOlake() {
         <button
           ref={buttonRef}
           type='button'
-          aria-label={isOpen ? 'Close AskOlake' : 'Open AskOlake'}
+          aria-label={isOpen ? 'Close Ask OLake' : 'Open Ask OLake'}
           aria-expanded={isOpen}
           className={BUTTON}
           onClick={isOpen ? closeChat : openChat}

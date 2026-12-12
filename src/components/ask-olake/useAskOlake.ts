@@ -12,7 +12,7 @@ import { MAX_HISTORY_TURNS } from './limits'
 type ServerEvent = { event: string; data: any }
 
 const MAX_CONVERSATIONS = 20
-const FALLBACK_ERROR = "Couldn't reach AskOlake right now. Please try again in a moment."
+const FALLBACK_ERROR = "Couldn't reach Ask OLake right now. Please try again in a moment."
 
 function parseEvents(buffer: string): { events: ServerEvent[]; rest: string } {
   const blocks = buffer.split('\n\n')

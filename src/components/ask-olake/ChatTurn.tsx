@@ -61,7 +61,7 @@ function SourceChips({ sources }: { sources: Source[] }) {
   if (!links.length) return null
   return (
     <div className='mt-[4px] flex flex-wrap gap-[6px] border-0 border-t border-solid border-olake-line pt-[8px]'>
-      {links.map(({ url, title, kind }, i) => {
+      {links.map(({ url, title, kind }) => {
         const { label, icon: Icon } = SOURCE_LABELS[kind ?? ''] ?? OTHER_SOURCE
         return (
           <a
@@ -72,7 +72,6 @@ function SourceChips({ sources }: { sources: Source[] }) {
             title={title}
             className='inline-flex items-center gap-[4px] rounded-full border border-solid border-olake-line bg-olake-surface px-[8px] py-[2px] text-[11.5px] text-olake-ink transition-colors hover:border-olake-blue hover:text-olake-blue'
           >
-            <span className='font-semibold text-olake-blue'>[{i + 1}]</span>
             <Icon size={11} className='text-olake-muted' />
             <span className='text-[10px] font-medium text-olake-muted'>{label}</span>
             <span className='max-w-[160px] truncate'>{title || url}</span>
@@ -89,7 +88,7 @@ function EscalationLinks({ question }: { question: string }) {
     encodeURIComponent(question.slice(0, 120) || 'Question') +
     '&body=' +
     encodeURIComponent(
-      'I asked AskOlake but it could not find the answer.\n\n**Question:** ' +
+      'I asked Ask OLake but it could not find the answer.\n\n**Question:** ' +
         question.slice(0, 1500) +
         '\n\n**Expected:** (describe what you need)'
     )
@@ -138,7 +137,7 @@ export const ChatTurn = React.memo(function ChatTurn({
         ref={questionRef}
         className='flex max-w-[85%] flex-col gap-[8px] self-end rounded-[12px] bg-olake-blue px-[14px] py-[10px] text-[13.5px] text-olake-on-blue'
       >
-        <p className='m-0 leading-[1.5]'>{turn.question}</p>
+        <p className='m-0 leading-[1.5] whitespace-pre-wrap'>{turn.question}</p>
       </div>
 
       {turn.answer && (

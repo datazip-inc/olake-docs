@@ -77,7 +77,8 @@ export async function getPass(
   const response = await fetch(`${apiUrl}/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: await turnstileToken(siteKey, host(), signal) })
+    body: JSON.stringify({ token: await turnstileToken(siteKey, host(), signal) }),
+    signal
   })
   if (!response.ok) throw new Error("Couldn't confirm that you are not a robot. Please try again.")
   const { pass } = await response.json()

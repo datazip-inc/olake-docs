@@ -19,6 +19,7 @@ const LANG_ALIASES: Record<string, string> = {
 }
 
 const COPIED_MS = 2000
+const OUR_LINK = /^https:\/\/(?:(?:[\w-]+\.)*olake\.io(?:[/?#]|$)|github\.com\/datazip-inc\/)/
 
 function useSiteTheme(): 'light' | 'dark' {
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
@@ -70,7 +71,7 @@ function CodeSnippet({ lang, code }: { lang: string; code: string }) {
       <Highlight theme={prismTheme} code={code} language={resolvedLang}>
         {({ style, tokens, getLineProps, getTokenProps }) => (
           <pre
-            className='m-0 overflow-x-auto p-[10px] font-mono text-[12.5px] leading-[1.6]'
+            className='m-0 overflow-x-auto p-[10px] font-mono text-[12.5px] leading-[1.6] [overflow-wrap:anywhere] whitespace-pre-wrap'
             style={{ ...style, backgroundColor: 'transparent' }}
           >
             {tokens.map((line, li) => (
@@ -88,6 +89,7 @@ function CodeSnippet({ lang, code }: { lang: string; code: string }) {
 }
 
 const MARKDOWN_COMPONENTS = {
+  img: () => null,
   p: ({ children, node: _node, ...props }: any) => (
     <p className='m-0 mb-[6px] leading-[1.55]' {...props}>
       {children}
@@ -113,17 +115,20 @@ const MARKDOWN_COMPONENTS = {
       {children}
     </strong>
   ),
-  a: ({ href, children, node: _node, ...props }: any) => (
-    <a
-      {...props}
-      href={href}
-      target='_blank'
-      rel='noopener noreferrer'
-      className='text-olake-blue hover:underline'
-    >
-      {children}
-    </a>
-  ),
+  a: ({ href, children, node: _node, ...props }: any) =>
+    OUR_LINK.test(href ?? '') ? (
+      <a
+        {...props}
+        href={href}
+        target='_blank'
+        rel='noopener noreferrer'
+        className='text-olake-blue hover:underline'
+      >
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
   code: ({ className, children, node: _node, ...props }: any) => {
     const match = /language-(\w+)/.exec(className || '')
     const isBlock = match || (typeof children === 'string' && children.includes('\n'))
