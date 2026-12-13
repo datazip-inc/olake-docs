@@ -9,14 +9,15 @@ import meetupData from '../../data/webinar/6th.json'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.HARSHA_KALBALIA, HOSTS.VIKTOR_KESSLER]
+const webinar = getWebinarById('w-6-iceberg-lakehouse-architecture-lakekeeper')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
     title:
-      'Iceberg Lakehouse Architecture and the REST Catalog',
+      webinar.title,
     summary:
       'Join Viktor Kessler, co-founder of Vakamo and former technical leader at MongoDB and Dremio, for an in-depth technical exploration of how Apache Iceberg is fundamentally transforming the data engineering landscape.'
   }
@@ -35,11 +36,11 @@ const WebinarPage = () => {
       />
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='Z0tEClkIT_8' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='May 15, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM [IST]'
         duration='60 mins'
         summary={webinarData.summary}

@@ -6,14 +6,15 @@ import WebinarCoverImage from '../../components/webinars/WebinarCoverImage'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 //centralized component for hosts
 
-const hosts = [HOSTS.HARSHA_KALBALIA, HOSTS.AKSHAT_MATHUR]
+const webinar = getWebinarById('w-7-demystifying-lakehouse-architecture')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Lakehouse Architecture: From Theory to Practice',
+    title: webinar.title,
     summary:
       'Join Akshat Mathur, Senior Software Engineer at Cloudera and Apache Hive contributor, as he delivers a comprehensive technical exploration of lakehouse architecture. This session will bridge theoretical concepts with practical implementation strategies based on Akshats extensive experience with Apache Iceberg and data platform optimization.'
   }
@@ -32,11 +33,11 @@ const WebinarPage = () => {
       />
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='9ZG_XBwIXYY' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='May 29, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM [IST]'
         duration='60 mins'
         summary={webinarData.summary}

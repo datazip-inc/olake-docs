@@ -1,3 +1,5 @@
+import { getWebinarsByKind } from '../../webinars'
+
 /**
  * OLake Bulletin — curated, because the blog plugin does not expose post
  * metadata to components today. Every entry points at content that already
@@ -47,12 +49,14 @@ export const BULLETIN_TABS: BulletinTab[] = [
     label: 'Webinars',
     heading: 'Webinars',
     items: [
-      {
-        tag: 'Webinar',
-        title: 'Apache Iceberg for Beginners: Build a Lakehouse Anywhere ft. MinIO',
-        href: '/webinar/w-15-iceberg-for-beginners-minio/',
-        img: '/img/landing/v2/brenna-buuck.webp'
-      },
+      ...getWebinarsByKind('webinar')
+        .slice(0, 1)
+        .map((w) => ({
+          tag: 'Webinar',
+          title: w.title,
+          href: `${w.route}/`,
+          img: w.img
+        })),
       {
         tag: 'Webinar',
         title: 'Apache Arrow + ADBC & Apache Iceberg',

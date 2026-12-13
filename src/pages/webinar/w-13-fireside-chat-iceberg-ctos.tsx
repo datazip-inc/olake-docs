@@ -8,13 +8,14 @@ import CTAButton from '../../components/webinars/CTAButton'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.JACOPO_TAGLIABUE, HOSTS.SHUBHAM_SATISH_BALDAVA]
+const webinar = getWebinarById('w-13-fireside-chat-iceberg-ctos')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Fireside Chat: Apache Iceberg in Production',
+    title: webinar.title,
     summary:
       'A candid CTO-to-CTO conversation exploring how Apache Iceberg is reshaping real-world data engineering. Jacopo Tagliabue (Bauplan) and Shubham Satish Baldava (OLake) compare notes on CDC pipelines, treating data like code, and the operational lessons that make Iceberg deployments succeed.'
   }
@@ -28,11 +29,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='XOVkaY5MmiQ' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='October 30, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='On-demand'
         duration='58 mins'
         summary={webinarData.summary}

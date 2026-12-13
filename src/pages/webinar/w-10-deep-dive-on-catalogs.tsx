@@ -8,13 +8,14 @@ import CTAButton from '../../components/webinars/CTAButton'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.ARSHAM_ESLAMI, HOSTS.AKSHAY_KUMAR_SHARMA]
+const webinar = getWebinarById('w-10-deep-dive-on-catalogs')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Iceberg Catalog Landscape and Performance Deep Dive',
+    title: webinar.title,
     summary:
       "As Apache Iceberg continues its rapid evolution and the catalog ecosystem expands, data engineers must make pivotal decisions about metadata management that directly influence query performance, costs, and operational complexity. Join this technical deep dive into the current catalog landscape, complete with live implementations, performance comparisons, and insights into leading solutions including the newly GA'd Polaris v1.0 and emerging innovators reshaping the field."
   }
@@ -28,11 +29,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='0MejdgCax3w' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='September 4, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM IST'
         duration='60 mins'
         summary={webinarData.summary}
