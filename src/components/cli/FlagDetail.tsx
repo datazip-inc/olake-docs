@@ -157,6 +157,8 @@ olakego/source-[SOURCE-TYPE]:latest \\
                 <li>Storing the <strong>version</strong> in the state file for maintaining backward compatibility.</li>
               </ul>
             </li>
+            <li>On the first run, leave out <code>--state</code>. OLake Go then starts on the current state version and writes the file itself. Do not create the file by hand: an empty <code>{'{}'}</code> state, or one without the current <code>version</code>, loads an older version for the life of the pipeline and turns off newer type handling, so decimals, for example, land as double.</li>
+            <li>Without <code>--state</code>, OLake Go writes <code>state.json</code> next to the file passed in <code>--config</code>. Pass that file with <code>--state</code> on every later run: a run without <code>--state</code> starts over, copies every table again and overwrites <code>state.json</code>.</li>
           </ul>
 
           <p>The <code>state.json</code> file is organized into two main sections:</p>
@@ -169,7 +171,7 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <p>MySQL uses <strong>binlog position</strong> for global state tracking to maintain the replication position across all streams.</p>
               <CodeBlock language="json" title="state.json (MySQL)">{`{
   "type": "STREAM",
-  "version": 1,
+  "version": 9,
   "global": {
     "state": {
       "server_id": 261398335,
@@ -191,7 +193,7 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <p>PostgreSQL uses <strong>LSN (Log Sequence Number)</strong> for global state tracking to maintain the replication position across all streams.</p>
               <CodeBlock language="json" title="state.json (PostgreSQL)">{`{
   "type": "STREAM",
-  "version": 1,
+  "version": 9,
   "global": {
     "state": {
       "lsn": "BD7/650015C8"
@@ -251,8 +253,8 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <tr>
                 <td><strong><code>version</code></strong></td>
                 <td>integer</td>
-                <td><code>1</code> or <code>0</code></td>
-                <td>Version <code>0</code> enables legacy, lenient handling for backward compatibility <br/> Version <code>1</code> and above enforce stricter validation and fail-fast behavior for newly created state</td>
+                <td><code>9</code></td>
+                <td>State format version, written by OLake Go. A new state starts at the current version (<code>9</code> in OLake Go v1.2.3). A file without <code>version</code> (including <code>{'{}'}</code>) runs at version <code>0</code> for the life of the pipeline, which keeps every older type mapping (for example decimals as double, unparseable timestamps as 1970-01-01). Do not edit it.</td>
               </tr>
               <tr>
                 <td><strong><code>global</code></strong></td>
@@ -370,9 +372,9 @@ Example:
         <>
           <p><strong>Description:</strong></p>
           <ul>
-            <li>Applies only to the discover command.</li>
+            <li>Used by the discover command and by <code>sync --discover-schema</code>.</li>
             <li>Sets the maximum number of parallel threads used for discovering table schemas in the database.</li>
-            <li><strong>Value:</strong> Integer (mandatory when the flag is used). Minimum value is <strong>1</strong> (must be greater than 0).</li>
+            <li><strong>Value:</strong> Integer (mandatory when the flag is used). A value of 0 or less falls back to the source&apos;s max connections.</li>
             <li><strong>Default:</strong> If the flag is not provided, the value defaults to <strong>50</strong>.</li>
           </ul>
         </>
@@ -542,8 +544,9 @@ spec \\
           <p><strong>Description:</strong></p>
           <ul>
             <li>Provides a key for OLake Go to decrypt encrypted configuration files during execution.</li>
-            <li>Supported values include KMS keys, UUIDs, or custom strings.</li>
-            <li>The flag must follow the encrypted file in the command.</li>
+            <li>Supported values include KMS keys, UUIDs, or custom strings. A value that starts with <code>arn:aws:kms:</code> is used as an AWS KMS key; any other value is a passphrase for AES-256-GCM.</li>
+            <li>The encrypted file is a JSON string that holds the base64 ciphertext.</li>
+            <li>Like every OLake Go flag, it can go anywhere in the command. The key is read only from this flag, not from an environment variable such as <code>OLAKE_ENCRYPTION_KEY</code>.</li>
             <li><strong>Example:</strong> In this case, if the source config file is encrypted, OLake Go uses the provided key (<code>hello-world</code>) to decrypt and parse it.</li>
           </ul>
         </>
@@ -552,7 +555,7 @@ spec \\
         'build.sh': `./build.sh driver-[SOURCE-TYPE] [COMMAND] --encryption-key [DECRYPTION_KEY]
 
 Example:
-./build.sh driver-mysql check config [PATH_TO_SOURCE_CONFIG_FILE] --encryption-key hello-world`,
+./build.sh driver-mysql check --config [PATH_TO_SOURCE_CONFIG_FILE] --encryption-key hello-world`,
         docker: `docker run --pull=always \\
 -v "[PATH_OF_CONFIG_FOLDER]:/mnt/config" \\
 olakego/source-mysql:latest \\
@@ -566,8 +569,8 @@ check \\
         <>
           <p><strong>Description:</strong></p>
           <ul>
-            <li>Prevents saving of any files generated by the command. This flag is valid for all available commands.</li>
-            <li>Example: If used with discover, the generated streams files and related logs are not saved.</li>
+            <li>Prevents saving of files generated by the command in the config folder. This flag is valid for all available commands.</li>
+            <li>OLake Go skips the <code>logs/</code> folder and <code>user_id.txt</code>, and writes other output, such as the streams files from discover or <code>state.json</code> and <code>stats.json</code> from sync, to the system temp directory instead of the config folder.</li>
           </ul>
         </>
       ),
@@ -579,6 +582,38 @@ olakego/source-[SOURCE-TYPE]:latest \\
 discover \\
 --config /mnt/config/source.json \\
 --no-save`
+      }
+    },
+    'convert-streams': {
+      description: (
+        <>
+          <p><strong>Description:</strong></p>
+          <ul>
+            <li>Converts a legacy <code>streams.json</code> into the Streams v2 files <code>available_streams.json</code> and <code>selected_streams.json</code>, written next to it.</li>
+            <li>Does not connect to the source, so <code>--config</code> is not needed. Passing <code>--streams</code> is required and must point to the legacy <code>streams.json</code> file. </li>
+            <li>Available from OLake Go v1.0.0. See the <Link to="/docs/core/configs/streams-migration/#5-migrate-the-olake-go-cli">Streams migration guide</Link>.</li>
+          </ul>
+        </>
+      ),
+      usage: {
+        'build.sh': `./build.sh driver-[SOURCE-TYPE] discover --streams [PATH_TO_STREAMS_FILE] --convert-streams`,
+        docker: `--streams /mnt/config/streams.json \\
+--convert-streams`
+      }
+    },
+    'destination-buffer-size': {
+      description: (
+        <>
+          <p><strong>Description:</strong></p>
+          <ul>
+            <li>Sets how many records each writer thread holds in memory before it writes them to the destination. The default is <code>10000</code>.</li>
+            <li>A buffer is also written once the records in it reach 1 GiB of source data, whichever comes first.</li>
+          </ul>
+        </>
+      ),
+      usage: {
+        'build.sh': `./build.sh driver-[SOURCE-TYPE] sync [FLAGS] --destination-buffer-size 10000`,
+        docker: `--destination-buffer-size 10000`
       }
     }
   };

@@ -23,7 +23,7 @@ const FIELDS = [
     authTypes: AUTH_COMMON,
     parameter: 'Authentication Type',
     required: true,
-    getDynamicSample: (authType) => authType || 'token',
+    getDynamicSample: (authType) => ({ oauth2: 'OAuth2', token: 'Token' }[authType] || 'Token'),
     description:
       'Authentication method OLake Go uses for Polaris REST catalog requests. Set to match your catalog\'s authentication configuration.',
   },

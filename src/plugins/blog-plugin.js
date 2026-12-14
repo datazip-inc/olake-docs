@@ -77,6 +77,60 @@ function slimListRoute(route, listModules) {
   }
 }
 
+// Blog instances where a post with `promote: true` in its front matter is pinned to the top of the list
+// (/blog/), whatever its date. Promoted posts come first, newest first; all other posts follow by date,
+// each post listed once. At most MAX_PROMOTED are pinned: with more, the newest are, and the build
+// warns. A list page holds postsPerPage (6) posts, so the 7th and later pinned posts open page 2.
+// Tag, author and archive pages, the RSS feed and prev/next links keep date order.
+const INSTANCES_WITH_PROMOTED_POSTS = new Set(['olake-blog'])
+const MAX_PROMOTED = 9
+
+// Posts dated on or after this day must set `promote`. Older posts may leave it out (same as false), so
+// they need no edit, which would change their git date and with it their sitemap lastmod.
+const PROMOTE_REQUIRED_FROM = new Date('2026-12-01')
+
+/** True for `promote: true`. A value other than true or false, or a missing one on a newer post, fails the build. */
+function isPromoted(post) {
+  const { date, frontMatter, source } = post.metadata
+  const { promote } = frontMatter
+  const optional = new Date(date) < PROMOTE_REQUIRED_FROM
+  if (typeof promote !== 'boolean' && !(promote === undefined && optional)) {
+    throw new Error(
+      `${source}: set "promote" in the front matter, without quotes:\n` +
+        '  promote: true   engineering post (deep dive, architecture, benchmark, how-to we built or ran)\n' +
+        '  promote: false  SEO post (alternatives, X vs Y, "what is ...")'
+    )
+  }
+  return promote === true
+}
+
+/** Listed posts with the newest MAX_PROMOTED promoted posts moved to the front; the rest stay by date. */
+function promotedFirst(listed) {
+  const promoted = listed.filter(isPromoted)
+  if (promoted.length > MAX_PROMOTED) {
+    const extra = promoted.slice(MAX_PROMOTED).map((p) => p.metadata.source)
+    console.warn(
+      `[blog-plugin] ${promoted.length} posts are promoted, only the newest ${MAX_PROMOTED} are pinned. Not pinned: ${extra.join(', ')}`
+    )
+  }
+  const first = new Set(promoted.slice(0, MAX_PROMOTED))
+  return [...first, ...listed.filter((p) => !first.has(p))]
+}
+
+/** The list route with its items taken from its page of `ordered`, in the plugin's item shape. */
+function withListPage(route, ordered) {
+  const { page, postsPerPage } = route.props.metadata
+  return {
+    ...route,
+    modules: {
+      ...route.modules,
+      items: ordered.slice((page - 1) * postsPerPage, page * postsPerPage).map((post) => ({
+        content: { __import: true, path: post.metadata.source, query: { truncated: true } }
+      }))
+    }
+  }
+}
+
 const RELATED_COUNT = 3
 const RELATED_DESCRIPTION_MAX = 200
 
@@ -121,6 +175,7 @@ function pickRelated(post, candidates) {
 async function blogPluginExtended(context, options) {
   const blogPluginInstance = await defaultBlogPlugin(context, options)
   const hideEmptyAuthors = INSTANCES_HIDING_EMPTY_AUTHORS.has(options.id)
+  const pinPromoted = INSTANCES_WITH_PROMOTED_POSTS.has(options.id)
 
   return {
     ...blogPluginInstance,
@@ -166,6 +221,8 @@ async function blogPluginExtended(context, options) {
         tagPermalinks: Object.values(params.content.blogTags || {}).map((tag) => tag.permalink)
       })
 
+      const listOrder = pinPromoted ? promotedFirst(listed) : listed
+
       return blogPluginInstance.contentLoaded({
         ...params,
         actions: {
@@ -174,6 +231,10 @@ async function blogPluginExtended(context, options) {
             // Post routes carry both `content` and `sidebar` modules
             if (route.modules && route.modules.content && relatedModules.has(route.path)) {
               route = { ...route, modules: { ...route.modules, related: relatedModules.get(route.path) } }
+            }
+            // The list pages (not the tag or author pages, which use other components)
+            if (pinPromoted && route.component === options.blogListComponent) {
+              route = withListPage(route, listOrder)
             }
             if (hideEmptyAuthors) {
               const props = route.props || {}

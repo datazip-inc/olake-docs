@@ -1,0 +1,125 @@
+# ./run.sh replication    MySQL 5.7.44    2026-11-29T11:54:05Z
+
+## a replica, loaded from a dump
+  mysql/replica.cnf:
+    # A replica that keeps its own binary log. log_replica_updates (log_slave_updates on 5.7) is left at its default.
+    [mysqld]
+    server-id = 2
+    log-bin   = mysql-bin
+    relay-log = relay-bin
+--------------
+STOP SLAVE
+--------------
+
+--------------
+CHANGE MASTER TO MASTER_HOST='source', MASTER_USER='repl', MASTER_PASSWORD='replpw'
+--------------
+
+--------------
+START SLAVE
+--------------
+
+              Master_Log_File: mysql-bin.000031
+          Read_Master_Log_Pos: 350
+             Slave_IO_Running: Yes
+            Slave_SQL_Running: Yes
+        Seconds_Behind_Master: 0
+                Last_IO_Errno: 0
+                Last_IO_Error: 
+               Last_SQL_Errno: 0
+               Last_SQL_Error: 
+
+## the reader's connection on the source
+--------------
+SELECT USER, COMMAND, STATE FROM information_schema.PROCESSLIST WHERE COMMAND LIKE 'Binlog Dump%'
+--------------
+
++------+-------------+---------------------------------------------------------------+
+| USER | COMMAND     | STATE                                                         |
++------+-------------+---------------------------------------------------------------+
+| repl | Binlog Dump | Master has sent all binlog to slave; waiting for more updates |
++------+-------------+---------------------------------------------------------------+
+
+## two FLUSH BINARY LOGS on the source while the replica reads, then an insert
+--------------
+FLUSH BINARY LOGS
+--------------
+
+--------------
+FLUSH BINARY LOGS
+--------------
+
+--------------
+INSERT INTO inventory.customers VALUES (10, 'After Rotation', '1 Main St', 30, NULL)
+--------------
+
+              Master_Log_File: mysql-bin.000033
+          Read_Master_Log_Pos: 453
+             Slave_IO_Running: Yes
+            Slave_SQL_Running: Yes
+        Seconds_Behind_Master: 0
+                Last_IO_Errno: 0
+                Last_IO_Error: 
+               Last_SQL_Errno: 0
+               Last_SQL_Error: 
+  replica: 1,2,3,4,5,10
+
+## does the replica write what it applied to its own binary log?
+--------------
+SELECT @@GLOBAL.log_bin, @@GLOBAL.log_slave_updates
+--------------
+
++------------------+----------------------------+
+| @@GLOBAL.log_bin | @@GLOBAL.log_slave_updates |
++------------------+----------------------------+
+|                1 |                          0 |
++------------------+----------------------------+
+
+## mysqlbinlog -v mysql-bin.000004 on the replica
+
+## the replica restarted with log-slave-updates
+  mysql/replica-updates.cnf:
+    # The same replica on MySQL 5.7, with replicated changes written to its own binary log.
+    [mysqld]
+    server-id         = 2
+    log-bin           = mysql-bin
+    relay-log         = relay-bin
+    log-slave-updates = ON
+--------------
+SELECT @@GLOBAL.log_slave_updates
+--------------
+
++----------------------------+
+| @@GLOBAL.log_slave_updates |
++----------------------------+
+|                          1 |
++----------------------------+
+--------------
+INSERT INTO inventory.customers VALUES (11, 'After Restart', '1 Main St', 30, NULL)
+--------------
+
+              Master_Log_File: mysql-bin.000033
+          Read_Master_Log_Pos: 751
+             Slave_IO_Running: Yes
+            Slave_SQL_Running: Yes
+        Seconds_Behind_Master: 0
+                Last_IO_Errno: 0
+                Last_IO_Error: 
+               Last_SQL_Errno: 0
+               Last_SQL_Error: 
+
+## mysqlbinlog -v mysql-bin.000006 on the replica
+  -- Anonymous_GTID
+  -- Query
+  BEGIN
+  -- Table_map: `inventory`.`customers` mapped to number 109
+  -- Write_rows: table id 109 flags: STMT_END_F
+  ### INSERT INTO `inventory`.`customers`
+  ### SET
+  ###   @1=11
+  ###   @2='After Restart'
+  ###   @3='1 Main St'
+  ###   @4=30
+  ###   @5=NULL
+  -- Xid = 15
+  COMMIT/*!*/;

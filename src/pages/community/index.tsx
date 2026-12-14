@@ -76,7 +76,7 @@ const CommunityIndexPage = () => {
     'url': 'https://olake.io/',
     'name': 'OLake: Open Source Data Replication to Apache Iceberg',
     'description':
-      'Open-source tool for replicating databases to Apache Iceberg and data lakehouses, with change data capture (CDC) from Postgres, MySQL, MongoDB, Oracle, SQL Server, DB2, Kafka and S3. Benchmarked at 580,113 rows per second on a 4-billion-row Postgres full load.',
+      'Open-source tool for replicating databases, Kafka and S3 to Apache Iceberg and Parquet, with change data capture (CDC) from Postgres, MySQL/MariaDB, MongoDB and SQL Server, streaming from Kafka, and full or incremental sync from Oracle, Db2 and S3. Benchmarked at 580,113 rows per second on a 4-billion-row Postgres full load.',
     'publisher': {
       '@type': 'Organization',
       'name': 'OLake'
@@ -141,6 +141,30 @@ const CommunityIndexPage = () => {
 
   const communityMeets = [
     {
+      title: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      subtitle:
+        'The OLake engineering team walks through OLake Go v1.0: Streams V2, GitOps and Kafka upsert for Apache Iceberg, with live demos of GitOps and Kafka upsert, plus snapshot expiry in OLake Fusion.',
+      route: '/webinar/w-16-olake-go-v1-release',
+      img: `/img/webinars/w-16-olake-go-v1-release.webp`,
+      alt: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '26 November 2026'
+    },
+    {
+      title: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      subtitle:
+        'Spark, Snowflake, Athena and Databricks each support different Iceberg delete formats. Ankit Sharma, Lead Engineer at OLake, explains equality deletes, position deletes and deletion vectors, and demos Postgres CDC into Snowflake Horizon with the same table queried from Snowflake and Spark.',
+      route: '/webinar/w-17-iceberg-deletes-write-once-query-anywhere',
+      img: `/img/webinars/w-17-iceberg-deletes-write-once-query-anywhere.webp`,
+      alt: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '15 October 2026'
+    },
+    {
       title: 'OLake 10th Community Meetup',
       subtitle:
         "OLake Community Call | Engineers, Contributors & What's Next. We're moving into double digits with these calls. We'll talk openly about where OLake is headed next, new integrations (S3, MSSQL, DB2), MOR→COW improvements, Kubernetes enhancements, and community highlights. Join us for an open discussion—questions, ideas, and feedback welcome.",
@@ -150,7 +174,7 @@ const CommunityIndexPage = () => {
       status: 'archived',
       button: 'secondary',
       CTA: 'Watch Now',
-      date: '28 January 2025'
+      date: '28 January 2026'
     },
     {
       title: 'OLake 9th Community Meetup',
@@ -167,7 +191,7 @@ const CommunityIndexPage = () => {
     {
       title: 'OLake 8th Community Meetup',
       subtitle:
-        "Join us for an end-to-end demo of OLake's latest features, showcasing Oracle CDC, filtering capabilities, incremental sync, and Helm deployment within the OLake UI.",
+        "Join us for an end-to-end demo of OLake's latest features, showcasing the Oracle connector, filtering capabilities, incremental sync, and Helm deployment within the OLake UI.",
       route: '/community/8th-community-meetup',
       img: `/img/community/8th-olake-community-call.webp`,
       alt: 'OLake 8th Community Meetup',
@@ -288,9 +312,10 @@ const CommunityIndexPage = () => {
 
   const stats = [
     { label: 'Community Members', value: '500+' },
-    { label: 'Contributors', value: '35+' },
-    { label: 'Pull Requests', value: '500+' },
-    { label: 'Issues Resolved', value: '150+' }
+    // GitHub datazip-inc/olake-go, 27 Nov 2026: 58 contributors, 1,053 pull requests, 257 closed issues.
+    { label: 'Contributors', value: '55+' },
+    { label: 'Pull Requests', value: '1,000+' },
+    { label: 'Issues Resolved', value: '250+' }
   ]
 
   const SEO_DESCRIPTION =
@@ -490,47 +515,6 @@ const CommunityIndexPage = () => {
             <p className='text-[13px] text-olake-muted'>
               Earn swag, recognition, and exclusive benefits
             </p>
-          </div>
-        </Card>
-      </Section>
-
-      {/* Google Summer of Code Section */}
-      <Section>
-        <SectionHeading
-          title='Google Summer of Code at OLake'
-          body='Work on a 12+ week open source project with OLake. Browse project ideas, read proposal guidelines, and submit your application.'
-          align='center'
-        />
-        <Card className='mx-auto mt-[28px] max-w-[860px] p-[24px] lg:mt-[44px] lg:p-[40px]'>
-          <div className='flex flex-col gap-[20px] sm:flex-row sm:items-start sm:gap-[28px]'>
-            <img
-              src='/img/logo/olake-blue.svg'
-              alt='OLake'
-              width={48}
-              height={48}
-              loading='lazy'
-              decoding='async'
-              className='block h-[48px] w-[48px] shrink-0'
-            />
-            <div className='min-w-0 flex-1'>
-              <h3 className='text-[22px] font-normal text-olake-ink'>GSoC 2026</h3>
-              <p className='mt-[8px] text-[14px] leading-[1.6] text-olake-text-2 lg:text-[15px]'>
-                Pick a project idea (Prometheus metrics, PostgreSQL TOAST support, or Iceberg v3
-                deletion vectors), discuss with mentors, and submit a strong proposal. We provide
-                guidelines and a template to help you.
-              </p>
-              <div className='mt-[20px] flex flex-wrap gap-[8px] lg:gap-[12px]'>
-                <Button href='/community/gsoc' size='lg'>
-                  <PiGraduationCap aria-hidden='true' /> GSoC at OLake
-                </Button>
-                <Button href='/community/ideas' variant='secondary' size='lg'>
-                  <PiLightbulb aria-hidden='true' /> Project Ideas
-                </Button>
-                <Button href='/community/proposal-guidelines' variant='secondary' size='lg'>
-                  Proposal Guidelines
-                </Button>
-              </div>
-            </div>
           </div>
         </Card>
       </Section>

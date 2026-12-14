@@ -1,0 +1,187 @@
+---
+slug: data-lake-metadata-catalog
+title: "What Is a Data Lake Metadata Catalog?"
+description: "Learn what a data lake metadata catalog is, how it works, its architecture, metadata types, governance capabilities, popular tools, and best practices for managing data lakes."
+date: 2026-11-30
+authors: [anshika]
+tags: [catalogs, metadata, iceberg, rest-catalog, polaris, glue, lake, olake]
+image: /img/blog/cover/data-lake-metadata-catalog-cover.webp
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![What Is a Data Lake Metadata Catalog? cover](/img/blog/cover/data-lake-metadata-catalog-cover.webp)
+
+A data lake can have thousands of tables and millions of files, but none of it is worth much if people can't find the right data or trust what they find. Imagine a new analyst at a logistics company who needs delivery times by region. There are tables in the lake called `shipments`, `shipments_v2`, `shipments_clean`, and `ship_events_raw`. Somewhere in there is the one that finance uses for its monthly report but no one on the team knows for sure which one it is.
+
+A data lake metadata catalog fixes that situation. It knows what data is there, where it lives, what it means, and who owns it and who can use it, so people and query engines can work with the lake without guessing. In this manual, we'll look at how a data lake metadata catalog works, the types of metadata it manages, its architecture, the tools teams use to build one, and best practices and challenges in operating it.
+
+## What Is a Data Lake Metadata Catalog?
+
+A data lake metadata catalog is a central repository for the data that is stored in a data lake. It stores technical information about each dataset including schema, file location, partitions, current version, and business context such as description, owners, tags, and quality status. Query engines use the catalog to locate and read tables. People use it to search for data, understand it and request access.
+
+The word "catalog" actually describes two related layers. It helps to separate them early:
+
+- **Technical catalogs**, also known as metastores or table catalogs, store the location of the files and metadata for each table, allowing engines like Apache Spark, Trino, and Snowflake to read and write them. This group includes Hive Metastore, AWS Glue Data Catalog, Apache Polaris, Project Nessie and Unity Catalog.
+- **Business catalogs**, also known as metadata platforms or discovery catalogs, sit on top and add search, documentation, lineage, glossaries and governance workflows for people. Examples include DataHub, OpenMetadata, Atlan, Alation, and Collibra.
+
+They are coming closer together. Most technical catalogs now use the Apache Iceberg REST Catalog API, and some business catalogs are starting to add their own technical catalog features, like DataHub which added an Iceberg REST catalog implementation in 2025. In practice, most data lakes still have one of each, and the business catalog extracts metadata from the technical one.
+
+## How Does a Data Lake Metadata Catalog Work?
+
+A data lake metadata catalog works by collecting metadata from each system that interacts with the lake, storing it in a single place, and serving it back to the engines and people that need it. The data itself never gets moved into the catalog. Only information about the data does.
+
+The `shipments` table below shows the full loop:
+
+1. **Table is created.** The ingestion job writes the shipments data to object storage as an Apache Iceberg table and registers it in the technical catalog, which keeps a record of the table name, the namespace, and the location of the current metadata file.
+2. **Each write changes the pointer.** With every new shipment, the job commits a new snapshot and the catalog atomically moves its pointer to the newest metadata file, ensuring readers never see half-written data.
+3. **Engines query the catalog.** When an analyst runs a query in Trino the engine asks the catalog where `logistics.shipments` lives, gets back the current metadata location, and only reads the files the query requires.
+4. **The business catalog collects context.** A metadata platform like DataHub or OpenMetadata will take the schema from the technical catalog, the lineage from pipeline runs, the query counts from engine logs and the descriptions and owners that people add manually.
+5. **People look for it and ask for access.** The new analyst searches for "shipments", sees that `shipments_clean` is certified and owned by the logistics data team and consumed by the finance dashboard, and requests access from the catalog.
+
+Access control is often run through the same system. Many technical catalogs will check permissions before handing an engine the table location. Some will go further with credential vending, where the catalog issues short-lived storage credentials scoped to that one table instead of giving every engine broad access to the bucket.
+
+## Key Components of a Data Lake Metadata Catalog
+
+Whether open source or managed, most data lake metadata catalogs are built out of the same set of parts. Below is a table of each and what it does.
+
+| Component | What it does |
+| --- | --- |
+| Metadata store | Database that holds table definitions, schemas, owners, tags, and pointers to table metadata |
+| Catalog API | Interface engines use to create, list, load, and commit tables, increasingly the Apache Iceberg REST Catalog API |
+| Ingestion connectors | Pull metadata from databases, warehouses, BI tools, orchestrators, and pipelines |
+| Search index | Powers keyword and filtered search across tables, columns, dashboards, and owners |
+| Lineage graph | Records which jobs and tables feed into which downstream tables and reports |
+| Access control | Roles, policies, and column or row filters that decide who can see or change data |
+| Business glossary | Shared definitions for terms such as "active customer" or "on-time delivery" |
+| Data quality signals | Freshness, row counts, test results, and certification badges shown next to each dataset |
+| User interface | Where people browse, search, document, and request access to data |
+
+A technical catalog usually covers the first two rows and the access control row, while a business catalog covers the rest. That split is why the two layers are so often deployed together.
+
+## Types of Metadata in a Data Lake
+
+Metadata in a data lake falls into a few broad types, and a good catalog manages all of them together. Using the `shipments_clean` table as the example:
+
+![Six types of metadata for the shipments_clean table: technical, business, operational, lineage, governance and usage](/img/blog/2026/30/data-lake-metadata-types.webp)
+
+**Technical metadata** describes structure and storage. For `shipments_clean`, this means its columns and data types, partition spec (by `ship_date`), file format (Parquet), table format (Iceberg), and current snapshot ID.
+
+**Business metadata** explains what the data means in plain language. The table description, the definition of "delivered on time," the business owner, and tags such as `logistics` or `certified` all belong here.
+
+**Operational metadata** captures how the data is produced and how fresh it is. Last update time, pipeline run status, row counts, file counts, and the job that wrote the latest snapshot are typical examples.
+
+**Lineage metadata** shows where the data came from and where it goes. `shipments_clean` is built from `ship_events_raw` and feeds the `delivery_sla_daily` table and the finance dashboard.
+
+**Governance metadata** covers access and compliance. It flags that the `customer_phone` column holds personal data, lists who can query the table, and records retention rules.
+
+**Usage metadata** tracks how the data gets used, such as how many queries hit the table last month, which teams use it most, and which columns are never read.
+
+Technical and operational metadata can mostly be collected automatically. Business and governance metadata usually need people to add them, which is why catalogs that make documentation easy tend to stay useful far longer than catalogs that treat it as an afterthought.
+
+## Data Lake Metadata Catalog Architecture
+
+A typical data lake metadata catalog architecture has three layers, with the business catalog linked to all of them.
+
+![Data lake metadata catalog architecture: object storage with Iceberg metadata files, the technical catalog, engines and ingestion tools, and the business catalog linked to all of them](/img/blog/2026/30/data-lake-metadata-catalog-architecture.webp)
+
+At the bottom you have object storage like Amazon S3, Google Cloud Storage or Azure Data Lake Storage with the data files and the metadata files belonging to the table format itself. In an Apache Iceberg table, those are the `metadata.json` files, manifest lists, and manifests that describe each snapshot and data file.
+
+Above it, the technical catalog keeps one entry per table that points to the latest `metadata.json` file. This is the piece that makes commits atomic, and allows multiple engines to share tables safely. That's a big change from the days when each engine had its own connector for each metastore. With the Iceberg REST Catalog specification, any engine that speaks the protocol can work with any compliant catalog.
+
+Engines are at the top: Spark and Flink to write and process, Trino, Snowflake, Athena, and DuckDB to query, and ingestion tools that write new data. Ingestion tools like [OLake Go](/docs/) create Iceberg tables and register them in catalogs like AWS Glue or an [Iceberg REST catalog](/docs/writers/iceberg/catalog/rest) as part of the sync, so new tables are queryable without a separate registration step.
+
+On top of all this, the business catalog is linked to the technical catalog, the engines, the orchestrator and the BI tools. It pulls in schemas, lineage, usage and quality results and then layers on documentation, ownership and search for the people using the lake.
+
+## How to Build a Metadata Catalog for a Data Lake
+
+There's less to building a data lake metadata catalog than installing software and more to it than making the right decisions in the right order. The steps below are how most teams go about it.
+
+1. **List the engines and sources that need the catalog.** If the lake is read by Spark, Trino and Snowflake, the technical catalog needs to work with all three, which today usually means choosing one that implements the Iceberg REST Catalog API.
+2. **Select the technical catalog.** Managed options include: AWS Glue Data Catalog, Google BigLake Metastore, and Snowflake Open Catalog. Open-source alternatives are Apache Polaris, Project Nessie, Lakekeeper and Unity Catalog OSS.
+3. **Determine whether you need a business catalog yet.** A small team with a few dozen tables can often start with good descriptions of the tables in the technical catalog. The metadata platform starts to pay for itself when the lake gets to a few hundred tables or a few teams.
+4. **Define naming and namespace conventions.** Patterns like `raw.ship_events`, `clean.shipments`, and `mart.delivery_sla_daily` before tables become large. Renaming hundreds of tables afterward is painful.
+5. **Link metadata data sources.** Point the business catalog to the technical catalog, orchestrator (e.g. Apache Airflow or Dagster) and dbt and BI tools so that schemas, lineage and usage flow in automatically.
+6. **Add documentation. Assign ownership.** Start with the 20 or 30 tables people use the most, name an owner and give a clear description, and mark the trusted ones as certified.
+7. **Enforce access policies.**
+   - Manage them in the catalog, not bucket policies
+   - Define roles
+   - Mask columns for personal data
+   - Row filters where necessary
+8. **Keep metadata healthy in the long run.** Schedule snapshot expiration and compaction to prevent Iceberg metadata from growing indefinitely, and review stale or unowned tables quarterly.
+
+The following table compares a few commonly used data lake catalog tools.
+
+| Tool | Type | Notes |
+| --- | --- | --- |
+| AWS Glue Data Catalog | Technical, managed | Default catalog on AWS, works with Athena, EMR, Redshift, and Lake Formation |
+| Apache Polaris | Technical, open source | Vendor-neutral Iceberg REST catalog, an Apache Top-Level Project since February 2026 |
+| Unity Catalog | Technical and governance | Open-source and Databricks-managed editions, supports Iceberg REST |
+| Project Nessie | Technical, open source | Git-like branches and tags for Iceberg tables |
+| Lakekeeper | Technical, open source | Lightweight Iceberg REST catalog written in Rust |
+| DataHub | Business, open source | Large connector library, real-time metadata ingestion, Iceberg REST support |
+| OpenMetadata | Business, open source | Discovery, lineage, data quality, and glossary in one platform |
+| Atlan, Alation, Collibra | Business, commercial | Managed metadata platforms with governance workflows |
+
+## Data Discovery and Search in Data Lake Catalogs
+
+Most people have a data lake metadata catalog because of data discovery. Engineers want atomic commits, but analysts want to type "shipments" in a search box and find the right table in under a minute.
+
+A good catalog search is far more than simply matching names of tables. It looks at column names, descriptions, tags, glossary terms and owners, so a search for "delivery time" can find `shipments_clean` even if it only exists in a column description. Results can be further filtered by domain, owner, platform or certification status. The ranking by popularity puts the tables people actually query at the top, while the abandoned copies sink.
+
+When someone lands on a table, the catalog page should answer the questions they'd ask in Slack:
+
+- What does this table contain, and what does each column mean?
+- Who owns it? Who should I ask about it?
+- When was the last update? Did it pass its quality checks?
+- Where is the data coming from and which dashboards use it?
+- Is it queryable, or if not, how do I ask to access it?
+
+Many catalogs now layer natural language search and AI assistants on top of this metadata, allowing someone to ask, "Which table has on-time delivery by region?" instead of trying to guess keywords. But these features are only as good as the descriptions and lineage underneath them, so the basic documentation work still matters.
+
+## Data Lake Metadata Catalog Use Cases
+
+A data lake metadata catalog proves its worth with a few common jobs.
+
+- **Multi-engine analysis.** An Iceberg REST catalog has registered tables, so the logistics team can load `shipments_clean` with Spark, analysts can query it from Trino, and finance can read it from Snowflake, all on one copy of data and one set of permissions.
+- **Self-service discovery.** New hires and analysts find trusted datasets themselves instead of messaging the data team for every question which frees engineers from being a human search engine.
+- **Analysis of impact.** Lineage shows you all the downstream tables and dashboards that depend on that column in `ship_events_raw` before an engineer renames it so a breaking change can be planned instead of found by an angry stakeholder.
+- **Privacy and compliance.** Tagging columns that contain personal data allows you to apply masking policies, answer audit questions and identify every copy of a customer's data when a deletion request comes under GDPR or similar regulations.
+- **Root cause investigation.** If the number on the dashboard for on-time delivery looks wrong, lineage and operational metadata can help you find the pipeline run that failed or the source table that was late.
+- **Cost, and clean up.** Usage metadata tells you which tables nobody has queried for months, so you can archive or drop them and reduce storage costs.
+- **AI/machine learning.** Feature tables, training datasets, and models can be registered along with ordinary tables so teams can see what data was used to train the model and whether that data is still fresh.
+
+## Data Lake Metadata Management Best Practices
+
+Metadata management is an ongoing process, and the teams that get the most value from their catalog tend to have a common set of habits.
+
+- **Select an open catalog standard.** A catalog that implements the Iceberg REST Catalog API keeps engine choices open and makes it much easier to switch catalog vendors later.
+- **One catalog per table.** If the same Iceberg table is registered in two catalogs and both accept writes, then pointers will collide and commits will be lost. If you have multiple catalogs that need to see a table, make one the owner and the others can read it via federation.
+- **Automate metadata gathering.** Pipelines and engines should ingest schemas, lineage, freshness and usage without anyone typing it. Only manual descriptions, ownership, and definitions should be done.
+- **Assign an owner for each main table.** A table with no owner is a table that no one will repair. Require ownership for all items in the curated layer.
+- **Certify trusted datasets.** A simple "certified" badge on the few tables finance, product and leadership rely on does more for trust than documenting hundreds of tables halfway.
+- **Tag sensitive data on ingestion.** Tag personal and regulated columns once a table lands, then let masking and access policies follow the tags automatically.
+- **Where possible, treat metadata as code.** Keep table descriptions, tags, and glossary terms in version control with dbt models or pipeline code so changes are reviewed like any other change.
+- **Keep table metadata lean.** Iceberg adds snapshots and manifest files to commits. Catalogs get slow when you have years of history in your tables. The regular expiration of snapshots, compaction and cleanup of metadata is handled by the catalog's own optimizer or a dedicated tool like [OLake Fusion](/docs/fusion/getting-started/overview), keeping the planning times short.
+- **Measure uptake.** Active users and share of queried tables with owners and descriptions. Searches. These figures are indicative of the actual usage of the catalog.
+
+## Data Lake Metadata Management Challenges
+
+Even with good tools, a few problems keep popping up.
+
+- **Stale documentation.** When tables change the descriptions written during launch week become obsolete, and obsolete documentation can mislead people more than no documentation at all. It helps to link documentation to code reviews and display "last updated" dates on catalog pages.
+- **Catalog sprawl.** In large organizations you tend to have a Glue catalog for one team, Unity Catalog for another and a Hive Metastore nobody wants to touch. Without federation or a single owner for each table, the same data ends up in three places, each with its own permission model.
+- **Low adoption.** If people aren't opening your catalog, it's just another system to maintain. But adoption often comes down to whether the catalog answers real questions faster than asking a colleague. So search quality and documentation coverage will be more important than feature lists.
+- **Metadata on a massive scale.** Busy Iceberg tables generated from streaming or CDC pipelines can produce thousands of snapshots and manifests, which slows down query planning and catalog operations. Without regular snapshot expiration and manifest cleanup, the metadata itself becomes a performance problem.
+- **Incomplete lineage.** Lineage often breaks at the edges, like a Python script outside of the orchestrator, a spreadsheet upload, or a BI tool without a connector. Such gaps make impact analysis unreliable when it is most needed.
+- **Ownership issues.** The catalog can't self-heal when nobody wants to own a shared table, or when two teams both think they do. The organization must have clear rules of ownership, visible from the catalog.
+
+## Conclusion
+
+A data lake metadata catalog turns a huge collection of files into something that can be actually used by people and engines. The technical catalog keeps tables consistent and readable across Spark, Trino, Snowflake, and every other engine. The business catalog adds on the descriptions, owners, lineage, and search that helps people find the right data and trust it. For the analyst that is searching through `shipments`, `shipments_v2` and `shipments_clean`, that is the difference between a five minute search and a week of asking around.
+
+The best results happen when you start with an open standard like the Iceberg REST Catalog API, automate as much of the metadata gathering as you can, and think of ownership and documentation as part of the job, not a cleanup project.
+
+If your lake is powered by Apache Iceberg, OLake helps both sides of the catalog. [OLake Go](/docs/) replicates databases into Iceberg tables and registers them in your catalog with each sync, and [OLake Fusion](/docs/fusion/getting-started/overview) keeps these tables and their metadata light by compacting, cleaning up delete files, and trimming metadata.
+
+<BlogCTA />

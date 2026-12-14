@@ -45,7 +45,7 @@ const FIELDS = [
     authTypes: AUTH_COMMON,
     parameter: 'Authentication Type',
     required: true,
-    getDynamicSample: (authType) => authType || 'none',
+    getDynamicSample: (authType) => ({ none: 'None', oauth2: 'OAuth2', token: 'Token' }[authType] || 'None'),
     description:
       'Authentication method OLake Go uses for REST catalog requests. Set to match your catalog\'s authentication requirement.',
   },
@@ -69,7 +69,7 @@ const FIELDS = [
   {
     id: 'token',
     authTypes: [AUTH_TOKEN],
-    parameter: 'Token',
+    parameter: 'REST Token',
     required: true,
     sample: 'abc...xyz',
     description:

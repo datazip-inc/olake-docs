@@ -42,12 +42,12 @@ const FIELDS = [
     required: true,
     getDynamicSample: (authType) => {
       const authTypeLabels = {
-        'personal-access-token': 'Personal Access Token',
+        'personal-access-token': 'Personal Access Token (PAT)',
         'oauth2-m2m': 'OAuth2 M2M',
         'oauth2-u2m': 'OAuth2 U2M',
         'token-federation': 'Token Federation',
       };
-      return authTypeLabels[authType] || 'Personal Access Token';
+      return authTypeLabels[authType] || 'Personal Access Token (PAT)';
     },
     description:
       'Authentication method OLake Go uses for Unity Catalog REST API requests. Set to match your workspace\'s authentication configuration.',
@@ -107,9 +107,9 @@ const FIELDS = [
     id: 'scope',
     authTypes: [AUTH_M2M],
     parameter: 'scope',
-    sample: 'PRINCIPAL_ROLE:ALL',
+    sample: 'all-apis',
     description:
-      'Required for OAuth2 client-credentials authentication along with REST Auth URI and REST Credential. Tells the OAuth2 server what level of access to grant, space-separated if requesting more than one. Values are catalog-specific.',
+      'OAuth2 scope sent to the Databricks token endpoint, along with REST Auth URI and REST Credential. Databricks uses `all-apis`.',
   },
   {
     id: 'arrow-writes',
