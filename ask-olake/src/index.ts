@@ -1,0 +1,135 @@
+import { answer, withoutMarks } from './answer.ts'
+import { hasPass, passFor } from './captcha.ts'
+import { MAX_QUESTION_CHARS, network, parse, readBody, whyNot, type Env } from './guard.ts'
+import { record, saveVote } from './log.ts'
+import { mcp } from './mcp.ts'
+import type { Turn } from './memory.ts'
+import { redactSecrets } from './redact.ts'
+import { report } from './report.ts'
+import { slackEvents } from './slack.ts'
+
+const MAX_HISTORY_TURNS = 8
+const MAX_TURN_CHARS = 2000
+const FAILED = "Couldn't write an answer right now. Please try again in a moment."
+
+function readHistory(value: unknown): Turn[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((turn) => typeof turn?.question === 'string' && typeof turn?.answer === 'string')
+    .slice(-MAX_HISTORY_TURNS)
+    .map((turn) => ({
+      question: redactSecrets(turn.question.slice(0, MAX_TURN_CHARS)),
+      answer: turn.answer.slice(0, MAX_TURN_CHARS)
+    }))
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const { pathname } = new URL(request.url)
+    if (pathname.endsWith('/slack/events')) return slackEvents(request, env, ctx)
+    if (pathname.endsWith('/mcp')) return mcp(request, env)
+    if (pathname.endsWith('/admin')) return report(request, env)
+
+    const origin = request.headers.get('Origin') ?? ''
+    const allowed = env.ALLOWED_ORIGINS.split(',').includes(origin)
+    const cors: Record<string, string> = allowed
+      ? {
+          'Access-Control-Allow-Origin': origin,
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Vary': 'Origin'
+        }
+      : {}
+    const refusal = (status: number, message: string) =>
+      Response.json({ error: { message } }, { status, headers: cors })
+
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+    const respond = async (): Promise<Response> => {
+      const route = request.method === 'POST' ? pathname.split('/').pop() : ''
+      if (route !== 'ask' && route !== 'feedback' && route !== 'verify')
+        return refusal(404, 'Not found.')
+      if (!allowed) return refusal(403, 'This site may not use AskOlake.')
+      const sent = await readBody(request)
+      if (sent === null) return refusal(413, 'The request is too large.')
+      const body = parse(sent) as Record<string, unknown> | null
+      const visitor = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+
+      if (route === 'verify') {
+        if (!(await env.RATE_LIMIT.limit({ key: `verify:${visitor}` })).success)
+          return refusal(429, 'Too many tries. Please wait a minute.')
+        const pass = await passFor(env, body?.token, visitor)
+        return pass
+          ? Response.json({ pass }, { headers: cors })
+          : refusal(403, 'The captcha check did not pass.')
+      }
+
+      if (route === 'feedback') {
+        const { id, vote, reason } = body ?? {}
+        if (typeof id !== 'string' || (vote !== 1 && vote !== -1))
+          return refusal(400, 'Not a vote.')
+        if (!(await env.RATE_LIMIT.limit({ key: `vote:${visitor}` })).success)
+          return refusal(429, 'Too many votes. Please wait a minute.')
+        await saveVote(
+          env.DB,
+          id.slice(0, 36),
+          vote,
+          typeof reason === 'string' ? reason.slice(0, 100) : ''
+        )
+        return new Response(null, { status: 204, headers: cors })
+      }
+
+      const question = typeof body?.question === 'string' ? redactSecrets(body.question.trim()) : ''
+      if (!question) return refusal(400, 'Ask a question.')
+      if (question.length > MAX_QUESTION_CHARS)
+        return refusal(400, `Keep the question under ${MAX_QUESTION_CHARS} characters.`)
+      if (!(await hasPass(env, body?.pass, visitor)))
+        return refusal(401, 'Please confirm that you are not a robot.')
+      const blocked = await whyNot(env, network(visitor))
+      if (blocked) return refusal(429, blocked)
+      const conversation = {
+        question,
+        history: readHistory(body?.history),
+        summary: typeof body?.summary === 'string' ? body.summary.slice(0, MAX_TURN_CHARS) : ''
+      }
+
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
+      const writer = writable.getWriter()
+      const encoder = new TextEncoder()
+      const send = (event: string, data: unknown) =>
+        writer.write(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+      const upstream = new AbortController()
+      const spent = { cost: 0 }
+
+      const reply = async () => {
+        const visible = withoutMarks()
+        const result = await answer(
+          env,
+          conversation,
+          { apiKey: env.OPENROUTER_API_KEY, signal: upstream.signal, spent },
+          (piece) => {
+            const text = visible(piece)
+            if (text) return send('delta', text)
+          }
+        )
+        const id = crypto.randomUUID()
+        await record(env.DB, { id, channel: 'web', question, cost: spent.cost, ...result })
+        await send('final', { id, ...result })
+      }
+      ctx.waitUntil(
+        reply()
+          .catch((error) => {
+            console.error('ask failed:', error)
+            return send('error', { message: FAILED })
+          })
+          .catch(() => upstream.abort())
+          .finally(() => writer.close().catch(() => {}))
+      )
+      return new Response(readable, {
+        headers: { ...cors, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }
+      })
+    }
+    return respond().catch((error) => {
+      console.error('request failed:', error)
+      return refusal(503, FAILED)
+    })
+  }
+} satisfies ExportedHandler<Env>
