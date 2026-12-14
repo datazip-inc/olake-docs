@@ -1,0 +1,57 @@
+# Lab: Flink CDC and Flink version conflicts.
+# One MySQL server and a Flink session cluster (one JobManager, one TaskManager). For each case run.sh
+# sets FLINK_IMAGE and writes work/case.yml, which mounts that case's connector jars into
+# /opt/flink/lib, where the Flink CDC docs say the SQL connector jar goes. Only the Flink REST port is
+# published: run.sh reads job states from it.
+#
+# The Flink images the cases use:
+#   flink:2.2.2-scala_2.12-java17    flink:2.3.1-scala_2.12-java17
+#   flink:1.20.6-scala_2.12-java11   flink:1.20.6-scala_2.12-java8
+#   flink:1.14.6-scala_2.12-java8    flink:1.14.6-scala_2.12-java11
+name: rbf-cdc-versions
+
+x-flink: &flink
+  image: ${FLINK_IMAGE:-flink:2.2.2-scala_2.12-java17}
+  volumes:
+    - ./sql:/sql:ro
+    # The DataStream job that `./run.sh maven` builds.
+    - ./work/datastream:/job:ro
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: jobmanager
+      jobmanager.memory.process.size: 1024m
+      taskmanager.memory.process.size: 1536m
+      taskmanager.numberOfTaskSlots: 2
+      parallelism.default: 1
+
+services:
+  source:
+    image: mysql:8.0.46
+    hostname: source
+    command:
+      - --server-id=1
+      - --log-bin=mysql-bin
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpw
+    volumes:
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -uroot -prootpw -e 'SELECT 1 FROM inventory.customers LIMIT 1' > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  jobmanager:
+    <<: *flink
+    command: jobmanager
+    ports:
+      - "${FLINK_PORT:-18391}:8081"
+    mem_limit: 1280m
+
+  taskmanager:
+    <<: *flink
+    command: taskmanager
+    depends_on:
+      - jobmanager
+    mem_limit: 1792m

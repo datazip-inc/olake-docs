@@ -5,7 +5,7 @@
  */
 import { PEOPLE, type Person } from '@site/src/data/integrations'
 
-export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'iceberg'
+export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'flink' | 'iceberg'
 
 export interface RunbookFamily {
   id: RunbookFamilyId
@@ -64,6 +64,14 @@ export const FAMILIES: Record<RunbookFamilyId, RunbookFamily> = {
     product: 'Apache Kafka Connect',
     owner: 'the Apache Software Foundation',
     docs: 'https://kafka.apache.org/documentation/#connect',
+    relation: 'alternative'
+  },
+  flink: {
+    id: 'flink',
+    label: 'Flink',
+    product: 'Apache Flink CDC',
+    owner: 'the Apache Software Foundation',
+    docs: 'https://nightlies.apache.org/flink/flink-cdc-docs-stable/',
     relation: 'alternative'
   },
   iceberg: {

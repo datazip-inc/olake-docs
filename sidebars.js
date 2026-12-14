@@ -478,6 +478,12 @@ const runbooksSidebar = {
     },
     {
       type: 'category',
+      label: 'Flink',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/flink/flink-cdc-version-conflicts', label: 'Flink CDC version conflicts' }]
+    },
+    {
+      type: 'category',
       label: 'Apache Iceberg',
       collapsed: false,
       link: { type: 'doc', id: 'runbooks/iceberg/index' },

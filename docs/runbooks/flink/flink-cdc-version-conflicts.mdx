@@ -1,0 +1,524 @@
+---
+title: "Flink CDC version conflicts and the compatibility matrix"
+description: "Which Flink version each Flink CDC release supports, and the fix for the NoSuchMethodError, NoClassDefFoundError and factory errors a wrong jar gives."
+sidebar_label: Flink CDC version conflicts
+unlisted: true
+keywords:
+  - flink cdc compatibility matrix
+  - flink cdc supported flink versions
+  - flink-sql-connector-mysql-cdc
+  - "Could not find any factory for identifier 'mysql-cdc' that implements 'org.apache.flink.table.factories.DynamicTableFactory' in the classpath"
+  - "Multiple factories for identifier 'mysql-cdc' that implement 'org.apache.flink.table.factories.DynamicTableFactory' found in the classpath"
+  - "java.lang.NoClassDefFoundError: org/apache/flink/streaming/api/functions/source/SourceFunction"
+  - "java.lang.ClassNotFoundException: org.apache.flink.streaming.api.functions.source.legacy.SourceFunction"
+  - "java.lang.NoClassDefFoundError: org/apache/flink/shaded/guava18/com/google/common/util/concurrent/ThreadFactoryBuilder"
+  - "java.lang.NoClassDefFoundError: org/apache/flink/shaded/guava31/com/google/common/cache/CacheLoader"
+  - "NoSuchMethodError: org.apache.flink.table.factories.DynamicTableFactory$Context.getCatalogTable()"
+  - "NoSuchMethodError: org.apache.flink.api.connector.source.SourceReaderContext.metricGroup()"
+  - "NoSuchMethodError: 'java.util.Map org.apache.flink.configuration.ReadableConfig.toMap()'"
+  - "NoSuchMethodError: SingleThreadFetcherManager.<init>"
+  - "UnsupportedClassVersionError: org/apache/flink/cdc/connectors/mysql/table/MySqlTableSourceFactory"
+  - "java.lang.NoClassDefFoundError: com/mysql/cj/jdbc/Driver"
+  - "Could not find artifact org.apache.flink:flink-connector-mysql-cdc:jar:3.7.0"
+  - "Could not find artifact com.ververica:flink-connector-mysql-cdc"
+  - "package com.ververica.cdc.connectors.mysql.source does not exist"
+runbook:
+  family: flink
+  author: nayan
+  reproduced:
+    date: "2026-12-14"
+    versions:
+      - "Flink 2.2.2 (Java 17) with Flink CDC 3.7.0 built for Flink 2.2 and for Flink 1.20, and 3.5.0"
+      - "Flink 1.20.6 (Java 11 and Java 8) with Flink CDC 3.7.0 built for Flink 1.20 and for Flink 2.2, 3.5.0 and 3.0.1"
+      - "Flink 1.14.6 (Java 8 and Java 11) with Flink CDC 2.2.1, 2.1.1, 1.3.0 and 3.7.0 built for Flink 1.20"
+      - "Flink 2.3.1 (Java 17) with Flink CDC 3.7.0 built for Flink 2.2"
+      - "MySQL 8.0.46, the MySQL JDBC driver 8.0.27 and Maven 3.9.16"
+    lab: labs/runbooks/flink/flink-cdc-version-conflicts
+    summary: "Each case started a Flink session cluster with one set of connector jars in lib and submitted one SQL job that reads a MySQL table. The release and build the matrix lists read the table and a new row on Flink 2.2.2, 1.20.6 and 1.14.6; the other build, older and newer releases, two jars, Java 8, no JDBC driver and the DataStream jar each failed with the error this page quotes. A DataStream job built with Maven failed on Flink 2.2.2 until flink-shaded-guava 31 was declared in its pom."
+---
+
+import * as R from '@site/src/components/runbooks';
+
+A Flink CDC connector jar is built against one line of Flink, and the Flink CDC documentation lists the Flink versions each release supports. With a jar built for another line in `lib`, Flink stops on a class or method of its own that the jar expects: the error is a `NoSuchMethodError`, `NoClassDefFoundError` or `ClassNotFoundException`, either when the job is submitted or in a job that keeps restarting. The fix is the release, and from Flink CDC 3.6 on the build, that the matrix lists for your Flink version.
+
+<R.Byline />
+
+<R.Disclosure />
+
+**The short answer.** Find three versions and compare them with [the matrix](#the-compatibility-matrix): Flink, from `flink --version` or the REST API's `/overview`; the connector jar in `lib`, with its `-1.20` or `-2.2` suffix from Flink CDC 3.6 on; and Java, from `java -version` on a TaskManager. Then read the last `Caused by:` line:
+
+- **`NoSuchMethodError`, `NoClassDefFoundError` or `ClassNotFoundException` on a Flink class outside `org.apache.flink.cdc`:** the jar was built for another Flink line. See [Issue 2](#issue-2-the-build-for-the-other-flink-line) and [Issue 3](#issue-3-a-release-for-an-older-or-newer-flink).
+- **`org/apache/flink/shaded/guava18/...`, or another number after `guava`:** the code expects a relocated Guava that neither Flink nor the jar carries. See [Issue 3](#with-the-incremental-snapshot-off-guava18) and [Issue 8](#shaded-guava-31-lost-to-maven).
+- **`Could not find any factory for identifier 'mysql-cdc'` or `Multiple factories for identifier 'mysql-cdc'`:** Flink sees no connector jar, or two. See [Issue 1](#issue-1-no-connector-jar-where-flink-looks) and [Issue 4](#issue-4-two-connector-jars-in-lib).
+- **`UnsupportedClassVersionError`, `com/mysql/cj/jdbc/Driver`, `org/apache/flink/cdc/debezium/...` or a Maven error:** Java 8, no MySQL Java Database Connectivity (JDBC) driver, the DataStream jar in `lib`, or old Maven coordinates. See [Issues 5 to 8](#issue-5-flink-cdc-370-on-java-8).
+
+<TLDR title='Key takeaways'>
+
+- From Flink CDC 3.6.0 on, each release ships two builds, one for Flink 1.20 and one for Flink 2.2, and in the lab each failed on the other line. **Flink 2.2.2** has no `org.apache.flink.streaming.api.functions.source.SourceFunction`, and **Flink 1.20.6** has no `org.apache.flink.streaming.api.functions.source.legacy.SourceFunction`.
+- Some mismatches pass submission and fail only in the TaskManager. Flink CDC 2.1.1 on **Flink 1.14.6** stayed `RESTARTING`, with 43 restarts in 45 seconds, and never reached `FAILED`.
+- A DataStream job built with Maven for **Flink 2.2.2** lost the relocated Guava the connector needs, because Maven kept Flink's `flink-shaded-guava` 33.4.0. Declaring `flink-shaded-guava` 31.1-jre-17.0 in the job's pom fixed it.
+
+</TLDR>
+
+## What you see
+
+Flink CDC 3.7.0 built for Flink 1.20, in `lib` of a **Flink 2.2.2** cluster: the SQL client accepted the `CREATE TABLE` and failed at the `INSERT`, when it planned the job. Its output, without the REST and gateway wrappers and the table options:
+
+```text
+[ERROR] Could not execute SQL statement. Reason:
+Caused by: org.apache.flink.table.api.ValidationException: Unable to create a source for reading table 'default_catalog.default_database.customers'.
+Caused by: java.lang.NoClassDefFoundError: org/apache/flink/streaming/api/functions/source/SourceFunction
+Caused by: java.lang.ClassNotFoundException: org.apache.flink.streaming.api.functions.source.SourceFunction
+```
+
+The last `Caused by:` lines name what the jar needed and Flink did not have. Some failures came later: the SQL client submitted the job, and it failed in the TaskManager each time it started. These are the failures the lab saw on a running Flink; the Maven errors are under [Issue 8](#issue-8-a-datastream-job-built-with-maven):
+
+| The line that names the cause | Where it showed | What was in `lib` | Issue |
+| --- | --- | --- | --- |
+| `Could not find any factory for identifier 'mysql-cdc' that implements 'org.apache.flink.table.factories.DynamicTableFactory' in the classpath.` | SQL client | No connector jar, Flink 2.2.2 | [1](#issue-1-no-connector-jar-where-flink-looks) |
+| `NoClassDefFoundError: org/apache/flink/streaming/api/functions/source/SourceFunction` | SQL client | 3.7.0 built for Flink 1.20, or 3.5.0, on Flink 2.2.2 | [2](#issue-2-the-build-for-the-other-flink-line) |
+| `ClassNotFoundException: org.apache.flink.streaming.api.functions.source.legacy.SourceFunction` | SQL client | 3.7.0 built for Flink 2.2, on Flink 1.20.6 | [2](#issue-2-the-build-for-the-other-flink-line) |
+| `NoSuchMethodError: 'java.util.Map org.apache.flink.configuration.ReadableConfig.toMap()'` | SQL client | 3.7.0 built for Flink 1.20, on Flink 1.14.6 | [3](#issue-3-a-release-for-an-older-or-newer-flink) |
+| `NoSuchMethodError: org.apache.flink.table.factories.DynamicTableFactory$Context.getCatalogTable()Lorg/apache/flink/table/catalog/CatalogTable;` | SQL client | 1.3.0, on Flink 1.14.6 | [3](#issue-3-a-release-for-an-older-or-newer-flink) |
+| `NoSuchMethodError: org.apache.flink.api.connector.source.SourceReaderContext.metricGroup()Lorg/apache/flink/metrics/MetricGroup;` | Job, restarting | 2.1.1, on Flink 1.14.6 | [3](#issue-3-a-release-for-an-older-or-newer-flink) |
+| `NoClassDefFoundError: org/apache/flink/shaded/guava18/com/google/common/util/concurrent/ThreadFactoryBuilder` | Job, restarting | 2.1.1 with the incremental snapshot off, on Flink 1.14.6 | [3](#with-the-incremental-snapshot-off-guava18) |
+| `Multiple factories for identifier 'mysql-cdc' that implement 'org.apache.flink.table.factories.DynamicTableFactory' found in the classpath.` | SQL client | 3.0.1 and 3.7.0, on Flink 1.20.6 | [4](#issue-4-two-connector-jars-in-lib) |
+| `NoSuchMethodError: 'void org.apache.flink.connector.base.source.reader.fetcher.SingleThreadFetcherManager.<init>(...)'` | Job, restarting | 3.5.0 and 3.7.0 built for Flink 2.2, on Flink 2.2.2 | [4](#issue-4-two-connector-jars-in-lib) |
+| `UnsupportedClassVersionError: ... (class file version 55.0), this version of the Java Runtime only recognizes class file versions up to 52.0` | SQL client start | 3.7.0 built for Flink 1.20, on Flink 1.20.6 with Java 8 | [5](#issue-5-flink-cdc-370-on-java-8) |
+| `NoClassDefFoundError: com/mysql/cj/jdbc/Driver` | SQL client | 3.7.0 without the MySQL JDBC driver, Flink 2.2.2 | [6](#issue-6-no-mysql-jdbc-driver) |
+| `NoClassDefFoundError: org/apache/flink/cdc/debezium/utils/ResolvedSchemaUtils` | SQL client | `flink-connector-mysql-cdc`, the DataStream jar, Flink 2.2.2 | [7](#issue-7-the-datastream-jar-in-lib) |
+| `NoClassDefFoundError: org/apache/flink/shaded/guava31/com/google/common/cache/CacheLoader` | `flink run` | A DataStream job built with Maven, Flink 2.2.2 | [8](#shaded-guava-31-lost-to-maven) |
+
+Each `NoClassDefFoundError` was followed by a `ClassNotFoundException` for the same class, written with dots, such as `org.apache.flink.streaming.api.functions.source.SourceFunction`.
+
+### The same errors on Java 8 and Java 11
+
+The Java runtime, not Flink, decides how a `NoSuchMethodError` is written. On **Flink 1.14.6** the same two jars gave these lines:
+
+| Jar | Java 8 | Java 11 |
+| --- | --- | --- |
+| 1.3.0 | `org.apache.flink.table.factories.DynamicTableFactory$Context.getCatalogTable()Lorg/apache/flink/table/catalog/CatalogTable;` | `'org.apache.flink.table.catalog.CatalogTable org.apache.flink.table.factories.DynamicTableFactory$Context.getCatalogTable()'` |
+| 2.1.1 | `org.apache.flink.api.connector.source.SourceReaderContext.metricGroup()Lorg/apache/flink/metrics/MetricGroup;` | `'org.apache.flink.metrics.MetricGroup org.apache.flink.api.connector.source.SourceReaderContext.metricGroup()'` |
+
+In both forms the type in the line is the return type the jar was compiled against, which is how the method looked in the Flink version the jar was built for.
+
+## The compatibility matrix
+
+The first two columns are the "Supported Flink Versions" table of the [Flink CDC connectors overview](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/overview/) (checked Dec 2026). The last column is what ran in the lab; "Not run" rows are from the documentation only.
+
+| Flink CDC | Flink versions | In the lab |
+| --- | --- | --- |
+| 3.7.\* | 1.20.\*, 2.2.\* | 3.7.0 built for Flink 2.2 read the table on **Flink 2.2.2**, and the build for Flink 1.20 on **Flink 1.20.6**. Each build failed on the other line, and the Flink 1.20 build failed on **Flink 1.14.6** |
+| 3.6.\* | 1.20.\*, 2.2.\* | Not run |
+| 3.5.\* | 1.19.\*, 1.20.\* | 3.5.0 read the table on **Flink 1.20.6** with Java 8, and failed on **Flink 2.2.2** |
+| 3.4.\*, 3.3.\* | 1.19.\*, 1.20.\* | Not run |
+| 3.2.\* | 1.17.\* to 1.20.\* | Not run |
+| 3.1.\* | 1.16.\* to 1.19.\* | Not run |
+| 3.0.\* | 1.14.\* to 1.18.\* | 3.0.1 only next to a 3.7.0 jar, [Issue 4](#issue-4-two-connector-jars-in-lib) |
+| 2.4.\* | 1.13.\* to 1.17.\* | Not run |
+| 2.3.\* | 1.13.\* to 1.16.\* | Not run |
+| 2.2.\* | 1.13.\*, 1.14.\* | 2.2.1 read the table on **Flink 1.14.6**, also with the incremental snapshot off |
+| 2.1.\*, 2.0.\* | 1.13.\* | 2.1.1 failed on **Flink 1.14.6** |
+| 1.4.0 | 1.13.\* | Not run |
+| 1.3.0, 1.2.0 | 1.12.\* | 1.3.0 failed on **Flink 1.14.6** |
+| 1.1.0, 1.0.0 | 1.11.\* | Not run |
+
+"Read the table" means that the job printed the 4 rows of the table and then one row inserted while it ran.
+
+No release lists Flink 2.3. On **Flink 2.3.1** the 3.7.0 build for Flink 2.2 read the table and the new row, and the lab ran nothing else on that version. That is one run of one job, not support.
+
+Up to 3.5.0 a release is one jar for all of its Flink versions. From 3.6.0 on, Maven Central holds one build per Flink line, `3.6.0-1.20`, `3.6.0-2.2`, `3.7.0-1.20` and `3.7.0-2.2`, and the version alone, such as `3.7.0`, does not exist there.
+
+:::note[Versions on this page]
+The SQL cases ran the Flink images `flink:2.2.2-scala_2.12-java17`, `flink:2.3.1-scala_2.12-java17`, `flink:1.20.6-scala_2.12-java11`, `flink:1.20.6-scala_2.12-java8`, `flink:1.14.6-scala_2.12-java8` and `flink:1.14.6-scala_2.12-java11`, one JobManager and one TaskManager, against MySQL 8.0.46. Each connector jar came from Maven Central and matched the SHA-1 that Maven Central lists, and the MySQL JDBC driver was `mysql-connector-java` 8.0.27, the version the Flink CDC MySQL page names. The DataStream job was built with Maven 3.9.16 on Java 17.
+
+Every case submitted the same SQL job with the Flink SQL client, with checkpoints every 3 seconds: a `mysql-cdc` table read into a `print` sink. Unless a section says otherwise, each case ran once, on fresh containers.
+:::
+
+## Why it happens
+
+A connector jar calls Flink's own classes, and it is compiled against the Flink version it was built for. When Flink changes a class between versions, the jar's calls no longer match, and the Java runtime finds that out only when it loads or runs the code. These are the changes behind the errors in the lab, from the Flink source at the release tags:
+
+| What changed in Flink | Between | Error in the lab |
+| --- | --- | --- |
+| `DynamicTableFactory.Context.getCatalogTable()` returns `ResolvedCatalogTable` instead of `CatalogTable` | [1.12.7](https://github.com/apache/flink/blob/release-1.12.7/flink-table/flink-table-common/src/main/java/org/apache/flink/table/factories/DynamicTableFactory.java) and [1.13.6](https://github.com/apache/flink/blob/release-1.13.6/flink-table/flink-table-common/src/main/java/org/apache/flink/table/factories/DynamicTableFactory.java) | `getCatalogTable()`, Flink CDC 1.3.0 |
+| `SourceReaderContext.metricGroup()` returns `SourceReaderMetricGroup` instead of `MetricGroup` | [1.13.6](https://github.com/apache/flink/blob/release-1.13.6/flink-core/src/main/java/org/apache/flink/api/connector/source/SourceReaderContext.java) and [1.14.6](https://github.com/apache/flink/blob/release-1.14.6/flink-core/src/main/java/org/apache/flink/api/connector/source/SourceReaderContext.java) | `metricGroup()`, Flink CDC 2.1.1 |
+| `ReadableConfig.toMap()` is added | [1.18.0](https://github.com/apache/flink/blob/release-1.18.0/flink-core/src/main/java/org/apache/flink/configuration/ReadableConfig.java) and [1.19.0](https://github.com/apache/flink/blob/release-1.19.0/flink-core/src/main/java/org/apache/flink/configuration/ReadableConfig.java) | `toMap()`, Flink CDC 3.7.0 on Flink 1.14.6 |
+| `SourceFunction` moves to the package `org.apache.flink.streaming.api.functions.source.legacy` | [1.20.0](https://github.com/apache/flink/blob/release-1.20.0/flink-streaming-java/src/main/java/org/apache/flink/streaming/api/functions/source/SourceFunction.java) and [2.0.0](https://github.com/apache/flink/blob/release-2.0.0/flink-runtime/src/main/java/org/apache/flink/streaming/api/functions/source/legacy/SourceFunction.java) | `SourceFunction` and `legacy.SourceFunction` |
+| `SingleThreadFetcherManager` constructors no longer take the element queue | [1.20.0](https://github.com/apache/flink/blob/release-1.20.0/flink-connectors/flink-connector-base/src/main/java/org/apache/flink/connector/base/source/reader/fetcher/SingleThreadFetcherManager.java) and [2.0.0](https://github.com/apache/flink/blob/release-2.0.0/flink-connectors/flink-connector-base/src/main/java/org/apache/flink/connector/base/source/reader/fetcher/SingleThreadFetcherManager.java) | `SingleThreadFetcherManager.<init>`, Flink CDC 3.5.0 on Flink 2.2.2 |
+
+The two 3.7.0 builds also differ in what they carry. The build for Flink 2.2 has 26 classes in Flink's own packages, among them a copy of `org.apache.flink.streaming.api.functions.source.SourceFunction`, and the build for Flink 1.20 has 15. The 3.5.0 jar has none.
+
+### Relocated Guava
+
+Flink uses Guava under a package name that holds its major version, such as `org.apache.flink.shaded.guava31`, and the Flink distribution in `lib` carries one of them:
+
+| Flink | Relocated Guava in `flink-dist` |
+| --- | --- |
+| 1.14.6 | `guava30` |
+| 1.20.6 | `guava31` |
+| 2.2.2 and 2.3.1 | `guava33` |
+
+A connector class that uses another one needs it from its own jar. Of the SQL jars in the lab, 2.2.1 carries the `guava18` it uses, 2.4.2 `guava30`, and 3.0.1 to 3.7.0 `guava31`: 2.2.1 ran on Flink 1.14.6, which has `guava30`, and 3.7.0 on Flink 2.2.2, which has `guava33`. Flink CDC 2.1.1 and 1.3.0 use `guava18` and carry none, and the DataStream jar `flink-connector-mysql-cdc` 3.7.0 uses `guava31` and carries none.
+
+The number in an error is the Guava the code was built with. The Flink CDC [DataStream API Package Guidance](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/datastream-api-package-guidance/) pairs `flink-shaded-guava` 18.0 with Flink 1.13, 30.1.1 with Flink 1.14 to 1.17, 31.1 with Flink 1.18 and 33.4.0 with Flink 2.2 (checked Dec 2026).
+
+### The other things that tie a jar to a version
+
+- **Java.** The classes of Flink CDC 3.7.0 are Java 11 class files, version 55. Those of 3.5.0 are Java 8 class files, version 52.
+- **The MySQL JDBC driver.** The SQL jars from 1.3.0 to 3.0.1 in the lab carry it, and 3.1.1, 3.5.0 and 3.7.0 do not. The [Flink CDC MySQL page](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/mysql-cdc/) says why: "Since MySQL Connector's GPLv2 license is incompatible with Flink CDC project, we can't provide MySQL connector in prebuilt connector jar packages" (checked Dec 2026).
+- **The Maven group and the packages.** They changed twice, so a jar, a pom and the imports of a job all name one era:
+
+| Flink CDC | Maven group | Package of the classes, in the jars of the lab |
+| --- | --- | --- |
+| 1.0.0 to 1.4.0 | `com.alibaba.ververica` | `com.alibaba.ververica.cdc` (1.3.0) |
+| 2.0.0 to 3.0.1 | `com.ververica` | `com.ververica.cdc` (2.1.1, 2.2.1, 2.4.2, 3.0.1) |
+| 3.1.0 and later | `org.apache.flink` | `org.apache.flink.cdc` (3.1.1, 3.5.0, 3.7.0) |
+
+The versions per group are the lists on Maven Central. The [Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/) says that "Flink CDC changed the group ID from com.alibaba.ververica to com.ververica in version 2.0.0, and from com.ververica to org.apache.flink in version 3.1" (checked Dec 2026).
+
+## Confirm the diagnosis
+
+Run these on the cluster that fails. The outputs are from the lab, on Flink 2.2.2 with the two jars of [Issue 4](#issue-4-two-connector-jars-in-lib) in `lib`.
+
+**1. The Flink and Java versions.**
+
+```bash
+curl -s localhost:8081/overview | jq -r '."flink-version"'
+docker exec <taskmanager> java -version
+```
+
+```text
+2.2.2
+openjdk version "17.0.21.1" 2026-11-17
+```
+
+Find the connector's release in [the matrix](#the-compatibility-matrix), and from 3.6.0 on its build, then the Java version for 3.7.0 ([Issue 5](#issue-5-flink-cdc-370-on-java-8)).
+
+**2. The connector jars in `lib`, in class path order.** The JobManager logs its class path when it starts:
+
+```bash
+docker exec <jobmanager> ls /opt/flink/lib
+docker logs <jobmanager> 2>&1 | grep -m1 ' Classpath: ' | sed 's/.* Classpath: //' | tr ':' '\n' | grep -n -E 'cdc|mysql-connector'
+```
+
+```text
+6:/opt/flink/lib/flink-sql-connector-mysql-cdc-3.5.0.jar
+7:/opt/flink/lib/flink-sql-connector-mysql-cdc-3.7.0-2.2.jar
+16:/opt/flink/lib/mysql-connector-java-8.0.27.jar
+```
+
+More than one `cdc` jar for a connector is [Issue 4](#issue-4-two-connector-jars-in-lib), and no `mysql-connector` jar next to a release from 3.1 on is [Issue 6](#issue-6-no-mysql-jdbc-driver). Run the `ls` on the TaskManagers too.
+
+**3. The release and build of a jar.** A file can be renamed, but a jar records its Maven coordinates:
+
+```bash
+unzip -p flink-sql-connector-mysql-cdc-3.7.0-2.2.jar 'META-INF/maven/*/flink-sql-connector-mysql-cdc/pom.properties'
+```
+
+```text
+groupId=org.apache.flink
+artifactId=flink-sql-connector-mysql-cdc
+version=3.7.0-2.2
+```
+
+Of the connector jars in the lab, only 3.1.1 recorded none.
+
+**4. The relocated Guava in Flink and in the jar.** The Flink image has no `unzip`, so copy `flink-dist` out first:
+
+```bash
+docker cp <jobmanager>:/opt/flink/lib/flink-dist-2.2.2.jar .
+unzip -l flink-dist-2.2.2.jar | grep -o 'org/apache/flink/shaded/guava[0-9]*' | sort -u
+unzip -l flink-sql-connector-mysql-cdc-3.7.0-2.2.jar | grep -o 'org/apache/flink/shaded/guava[0-9]*' | sort -u
+```
+
+```text
+org/apache/flink/shaded/guava33
+org/apache/flink/shaded/guava31
+```
+
+A `guava` number in an error that neither of these prints is a Guava that a jar uses and does not carry ([Issue 3](#with-the-incremental-snapshot-off-guava18), [Issue 8](#shaded-guava-31-lost-to-maven)). Run the second command on a DataStream job's jar as well.
+
+**5. For a job that was accepted: the cause and the restarts.** A job that fails in the TaskManager shows `RESTARTING` and keeps its cause in the REST API:
+
+```bash
+curl -s localhost:8081/jobs/<job id>/exceptions | jq -r '.exceptionHistory.entries[0].stacktrace' | grep -v -E '^\s+(at |\.\.\.)'
+curl -s 'localhost:8081/jobs/<job id>/metrics?get=numRestarts'
+```
+
+```text
+java.lang.NoSuchMethodError: 'void org.apache.flink.connector.base.source.reader.fetcher.SingleThreadFetcherManager.<init>(org.apache.flink.connector.base.source.reader.synchronization.FutureCompletingBlockingQueue, java.util.function.Supplier)'
+[{"id":"numRestarts","value":"7"}]
+```
+
+That was 30 seconds after the job was submitted.
+
+## Issue 1: No connector jar where Flink looks
+
+With no connector jar in `lib`, **Flink 2.2.2** stopped at the `INSERT`, when it looked for the factory of `'connector' = 'mysql-cdc'`:
+
+```text
+Caused by: org.apache.flink.table.api.ValidationException: Cannot discover a connector using option: 'connector'='mysql-cdc'
+Caused by: org.apache.flink.table.api.ValidationException: Could not find any factory for identifier 'mysql-cdc' that implements 'org.apache.flink.table.factories.DynamicTableFactory' in the classpath.
+Available factory identifiers are:
+blackhole
+datagen
+filesystem
+legacy-csv
+print
+python-arrow-source
+python-input-format
+```
+
+The list holds the connectors Flink did find, and `mysql-cdc` is not among them. Flink reads `lib` when it starts: the `Classpath:` line in the JobManager log, under [Confirm the diagnosis](#confirm-the-diagnosis), lists the jars it found.
+
+**Fix: put the SQL connector jar into `lib` of the JobManager and of every TaskManager, and start them again.** The jar is `flink-sql-connector-mysql-cdc` in the release and build that the matrix lists for your Flink version, and from Flink CDC 3.1 on it needs the MySQL JDBC driver next to it ([Issue 6](#issue-6-no-mysql-jdbc-driver)). With `flink-sql-connector-mysql-cdc-3.7.0-2.2.jar` and `mysql-connector-java-8.0.27.jar` in `lib`, Flink 2.2.2 ran the job, and the print sink wrote the 4 rows of the table and then the row inserted while the job ran:
+
+```text
+customers> +I[1, Sally, Thomas, sally.thomas@example.com]
+customers> +I[4, Anne, Kretchmar, annek@example.com]
+customers> +I[2, George, Bailey, gbailey@example.com]
+customers> +I[3, Edward, Walker, ed@example.com]
+customers> +I[5, Zoe, Late, zoe@example.com]
+```
+
+A `Could not find any factory` error is also what a missing jar of any other connector gives. Check the identifier in the message against the `'connector'` option of each table.
+
+## Issue 2: The build for the other Flink line
+
+From Flink CDC 3.6.0 on, a release has a build for Flink 1.20 and a build for Flink 2.2, and the suffix of the version says which. Each 3.7.0 build failed on the other Flink line, at the `INSERT`:
+
+- The build for Flink 1.20 on **Flink 2.2.2** stopped with `NoClassDefFoundError: org/apache/flink/streaming/api/functions/source/SourceFunction`, as under [What you see](#what-you-see).
+- The build for Flink 2.2 on **Flink 1.20.6** stopped with:
+
+```text
+[ERROR] Could not execute SQL statement. Reason:
+java.lang.ClassNotFoundException: org.apache.flink.streaming.api.functions.source.legacy.SourceFunction
+```
+
+The two builds look for `SourceFunction` in two packages. Flink 1.20 has it in `org.apache.flink.streaming.api.functions.source`, and Flink 2.0 moved it to `...source.legacy` ([Why it happens](#why-it-happens)). Flink CDC 3.5.0, a release that lists Flink 1.19 and 1.20, failed on **Flink 2.2.2** with the same lines as the build for Flink 1.20.
+
+**Fix: use the build for your Flink line.** Each one read the table and the new row on its own line:
+
+| Flink | Jar in `lib` | Result |
+| --- | --- | --- |
+| 2.2.2 | `flink-sql-connector-mysql-cdc-3.7.0-2.2.jar` | `RUNNING`, 4 rows and the new row |
+| 1.20.6 | `flink-sql-connector-mysql-cdc-3.7.0-1.20.jar` | `RUNNING`, 4 rows and the new row |
+
+To move a job from Flink 1.20 to Flink 2.2, change the Flink image and the connector build in the same step. Flink 2.3 is in no row of [the matrix](#the-compatibility-matrix); on **Flink 2.3.1** the build for Flink 2.2 read the table and the new row in the lab, which ran nothing else on that version.
+
+## Issue 3: A release for an older or newer Flink
+
+On **Flink 1.14.6**, three releases that do not list Flink 1.14 failed: two at the `INSERT`, and one in the TaskManager.
+
+**Flink CDC 2.1.1, a release for Flink 1.13.** The SQL client submitted the job. The job failed each time its source started, and the TaskManager restarted it, so it stayed `RESTARTING` at every reading for 45 seconds, reached 43 restarts and printed no row. It never reached `FAILED`, and the REST API gave the cause:
+
+```text
+java.lang.NoSuchMethodError: org.apache.flink.api.connector.source.SourceReaderContext.metricGroup()Lorg/apache/flink/metrics/MetricGroup;
+```
+
+**Flink CDC 1.3.0, a release for Flink 1.12.** The SQL client stopped at the `INSERT`:
+
+```text
+[ERROR] Could not execute SQL statement. Reason:
+java.lang.NoSuchMethodError: org.apache.flink.table.factories.DynamicTableFactory$Context.getCatalogTable()Lorg/apache/flink/table/catalog/CatalogTable;
+```
+
+**Flink CDC 3.7.0, built for Flink 1.20, on Java 11.** The SQL client stopped at the `INSERT`:
+
+```text
+[ERROR] Could not execute SQL statement. Reason:
+java.lang.NoSuchMethodError: 'java.util.Map org.apache.flink.configuration.ReadableConfig.toMap()'
+```
+
+2.1.1 and 1.3.0 call methods whose return type changed in Flink 1.14 and 1.13, and 3.7.0 calls a method that Flink added in 1.19 ([Why it happens](#why-it-happens)). On Java 11 the first two read differently, as the table under [What you see](#the-same-errors-on-java-8-and-java-11) shows.
+
+**Fix: use the release that lists your Flink version.** Flink CDC 2.2.1, a release for Flink 1.13 and 1.14, read the table on Flink 1.14.6: `RUNNING` with 0 restarts, the 4 rows and the new row. To use a newer release, move Flink first to a version in its row.
+
+### With the incremental snapshot off: guava18
+
+With `'scan.incremental.snapshot.enabled' = 'false'`, Flink CDC 2.1.1 used its older source, and on **Flink 1.14.6** that failed on Guava instead of on `metricGroup()`. The job stayed `RESTARTING` with 43 restarts in 45 seconds, and the TaskManager logged:
+
+```text
+java.lang.NoClassDefFoundError: org/apache/flink/shaded/guava18/com/google/common/util/concurrent/ThreadFactoryBuilder
+Caused by: java.lang.ClassNotFoundException: org.apache.flink.shaded.guava18.com.google.common.util.concurrent.ThreadFactoryBuilder
+```
+
+The 2.1.1 jar uses `guava18` and does not carry it, and Flink 1.14.6 has `guava30` ([Relocated Guava](#relocated-guava)). Issue [flink-cdc#1010](https://github.com/apache/flink-cdc/issues/1010), "Compatibility problem with Flink 1.14.*", reports the same line from a DataStream job on Flink 1.14.3 with Flink CDC 2.2.0. It was opened in March 2022 and closed in January 2024.
+
+**Fix: the same as above, a release for your Flink version.** Flink CDC 2.2.1 carries the `guava18` it uses, and with the same option on Flink 1.14.6 it read the 4 rows and the new row, with 0 restarts.
+
+## Issue 4: Two connector jars in lib
+
+An upgrade that adds the new jar and keeps the old one leaves two connector jars in `lib`. What happened depended on whether the two jars use the same class names.
+
+**Different groups: Flink CDC 3.0.1 and 3.7.0 built for Flink 1.20, on Flink 1.20.6.** Their factories are different classes with the same identifier, and the SQL client stopped at the `INSERT`:
+
+```text
+Caused by: org.apache.flink.table.api.ValidationException: Multiple factories for identifier 'mysql-cdc' that implement 'org.apache.flink.table.factories.DynamicTableFactory' found in the classpath.
+Ambiguous factory classes are:
+com.ververica.cdc.connectors.mysql.table.MySqlTableSourceFactory
+org.apache.flink.cdc.connectors.mysql.table.MySqlTableSourceFactory
+```
+
+**The same group: Flink CDC 3.5.0 and 3.7.0 built for Flink 2.2, on Flink 2.2.2.** The two jars hold classes with the same names, and the SQL client gave no message: it submitted the job. The job stayed `RESTARTING` with 8 restarts in 45 seconds and printed no row, and the REST API gave the cause:
+
+```text
+java.lang.NoSuchMethodError: 'void org.apache.flink.connector.base.source.reader.fetcher.SingleThreadFetcherManager.<init>(org.apache.flink.connector.base.source.reader.synchronization.FutureCompletingBlockingQueue, java.util.function.Supplier)'
+```
+
+That constructor is one Flink 2.0 removed, so the code that ran was 3.5.0's. The 3.5.0 jar came first on the class path, at position 6 against 7 for the 3.7.0 jar. Alone, 3.5.0 failed at the `INSERT` ([Issue 2](#issue-2-the-build-for-the-other-flink-line)); next to the build for Flink 2.2, which carries a copy of `SourceFunction`, it got past the `INSERT` and failed in the TaskManager.
+
+**Fix: keep one jar per connector in `lib`.** Remove the old jar in the same change that adds the new one, and start Flink again. With only the 3.7.0 build for its Flink line, each cluster read the table and the new row ([Issue 2](#issue-2-the-build-for-the-other-flink-line)).
+
+## Issue 5: Flink CDC 3.7.0 on Java 8
+
+Flink CDC 3.7.0 built for Flink 1.20, on **Flink 1.20.6** with Java 8: the SQL client did not start, so no statement ran.
+
+```text
+Exception in thread "main" org.apache.flink.table.client.SqlClientException: Failed to start the embedded sql-gateway.
+Caused by: org.apache.flink.table.gateway.api.utils.SqlGatewayException: Failed to start the endpoints.
+Caused by: org.apache.flink.table.api.TableException: Unexpected error when trying to load service provider.
+Caused by: java.lang.UnsupportedClassVersionError: org/apache/flink/cdc/connectors/mysql/table/MySqlTableSourceFactory has been compiled by a more recent version of the Java Runtime (class file version 55.0), this version of the Java Runtime only recognizes class file versions up to 52.0
+```
+
+Class file version 55.0 is Java 11, and 52.0 is Java 8. The SQL client failed while it loaded the table factories in `lib`, before it read the first statement.
+
+**Fix: run Flink on Java 11 or later, or stay on Flink CDC 3.5.0.** Both worked on Flink 1.20.6:
+
+| Image | Jar | Result |
+| --- | --- | --- |
+| `flink:1.20.6-scala_2.12-java11` | 3.7.0 built for Flink 1.20 | `RUNNING`, 4 rows and the new row |
+| `flink:1.20.6-scala_2.12-java8` | 3.5.0 | `RUNNING`, 4 rows and the new row |
+
+## Issue 6: No MySQL JDBC driver
+
+Flink CDC 3.7.0 without the driver, on **Flink 2.2.2**: the SQL client stopped at the `INSERT`.
+
+```text
+Caused by: org.apache.flink.table.api.ValidationException: Unable to create a source for reading table 'default_catalog.default_database.customers'.
+Caused by: java.lang.NoClassDefFoundError: com/mysql/cj/jdbc/Driver
+Caused by: java.lang.ClassNotFoundException: com.mysql.cj.jdbc.Driver
+```
+
+The SQL jar of Flink CDC 3.0.1 carries the driver, and those of 3.1.1, 3.5.0 and 3.7.0 do not, for the licence reason under [Why it happens](#the-other-things-that-tie-a-jar-to-a-version). An upgrade from 3.0 to a later release loses the driver.
+
+**Fix: add the driver to `lib` next to the connector jar.** The Flink CDC MySQL page names `mysql:mysql-connector-java:8.0.27`. With `mysql-connector-java-8.0.27.jar` added, the same cluster ran the job ([Issue 1](#issue-1-no-connector-jar-where-flink-looks)).
+
+## Issue 7: The DataStream jar in lib
+
+`flink-connector-mysql-cdc` 3.7.0, the jar for DataStream jobs, in `lib` of **Flink 2.2.2** with the driver: the SQL client found the factory and stopped at the `INSERT`.
+
+```text
+Caused by: org.apache.flink.table.api.ValidationException: Unable to create a source for reading table 'default_catalog.default_database.customers'.
+Caused by: java.lang.NoClassDefFoundError: org/apache/flink/cdc/debezium/utils/ResolvedSchemaUtils
+Caused by: java.lang.ClassNotFoundException: org.apache.flink.cdc.debezium.utils.ResolvedSchemaUtils
+```
+
+The jar is 0.4 MB: the connector's own classes, without Debezium. The [Flink CDC FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/) describes the two kinds: "Flink SQL connector XX is a fat jar. In addition to the code of connector, it also enters all the third-party packages that connector depends on into the shade and provides them to SQL jobs" and "The Flink connector XX has only the code of the connector and does not contain the required dependencies. It is used by DataStream jobs" (checked Dec 2026).
+
+**Fix: put `flink-sql-connector-mysql-cdc` in `lib` for SQL jobs.** The 21.8 MB jar of the same release ran the job ([Issue 1](#issue-1-no-connector-jar-where-flink-looks)). A DataStream job carries the connector in its own jar instead, as in Issue 8.
+
+## Issue 8: A DataStream job built with Maven
+
+A DataStream job built with Maven names the connector by Maven group, artifact and version, and imports its classes by package. The lab built one job, a `MySqlSource` printed to standard output, against Flink 2.2.2, changing one thing at a time.
+
+### Group, version and packages
+
+**The old group with a 3.x version.** Releases from 3.1 on are not under `com.ververica`:
+
+```text
+[ERROR] dependency: com.ververica:flink-connector-mysql-cdc:jar:3.1.1 (compile)
+[ERROR] 	Could not find artifact com.ververica:flink-connector-mysql-cdc:jar:3.1.1 in central (https://repo.maven.apache.org/maven2)
+```
+
+**The version without its Flink suffix.** The Maven snippet on the Flink CDC MySQL page shows `<version>3.7.0</version>` (checked Dec 2026), and Maven Central has only `3.7.0-1.20` and `3.7.0-2.2`:
+
+```text
+[ERROR] dependency: org.apache.flink:flink-connector-mysql-cdc:jar:3.7.0 (compile)
+[ERROR] 	Could not find artifact org.apache.flink:flink-connector-mysql-cdc:jar:3.7.0 in central (https://repo.maven.apache.org/maven2)
+```
+
+**The right coordinates with the imports of Flink CDC 3.0.** The classes moved from `com.ververica.cdc` to `org.apache.flink.cdc` in 3.1:
+
+```text
+[ERROR] /build/src/old/lab/CdcJob.java:[3,49] package com.ververica.cdc.connectors.mysql.source does not exist
+[ERROR] /build/src/old/lab/CdcJob.java:[4,34] package com.ververica.cdc.debezium does not exist
+```
+
+**Fix: the group `org.apache.flink`, the version with the suffix of your Flink line, and the `org.apache.flink.cdc` imports.**
+
+```xml
+<dependency>
+  <groupId>org.apache.flink</groupId>
+  <artifactId>flink-connector-mysql-cdc</artifactId>
+  <version>3.7.0-2.2</version>
+</dependency>
+```
+
+```java
+import org.apache.flink.cdc.connectors.mysql.source.MySqlSource;
+import org.apache.flink.cdc.debezium.JsonDebeziumDeserializationSchema;
+```
+
+With these, Maven printed `BUILD SUCCESS`. The job still failed on Flink 2.2.2, for the reason below.
+
+### Shaded Guava 31 lost to Maven
+
+The job jar of that build failed in `flink run`, before Flink accepted the job:
+
+```text
+java.lang.NoClassDefFoundError: org/apache/flink/shaded/guava31/com/google/common/cache/CacheLoader
+Caused by: java.lang.ClassNotFoundException: org.apache.flink.shaded.guava31.com.google.common.cache.CacheLoader
+```
+
+The connector asks for `flink-shaded-guava` 31.1-jre-17.0, and `flink-streaming-java` 2.2.2 for 33.4.0-jre-20.0. Maven keeps one version of a dependency, and it kept 33.4.0, Flink's own, which carries `guava33`. These are the lines about it in `mvn dependency:tree -Dverbose`:
+
+```text
++- org.apache.flink:flink-streaming-java:jar:2.2.2:provided
+|  +- org.apache.flink:flink-shaded-guava:jar:33.4.0-jre-20.0:compile (scope not updated to compile)
++- org.apache.flink:flink-connector-mysql-cdc:jar:3.7.0-2.2:compile
+|  +- (org.apache.flink:flink-shaded-guava:jar:31.1-jre-17.0:compile - omitted for conflict with 33.4.0-jre-20.0)
+```
+
+The job jar carried the `guava33` `ThreadFactoryBuilder` and not the `guava31` one, and Flink 2.2.2 has only `guava33` in `lib`.
+
+**Fix: declare the Guava the connector names in the job's pom.**
+
+```xml
+<dependency>
+  <groupId>org.apache.flink</groupId>
+  <artifactId>flink-shaded-guava</artifactId>
+  <version>31.1-jre-17.0</version>
+</dependency>
+```
+
+Maven then kept 31.1-jre-17.0, the job jar carried `guava31`, and Flink 2.2.2 ran the job: 4 rows with `"op":"r"`, then the new row with `"op":"c"`. The [DataStream API Package Guidance](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/datastream-api-package-guidance/) of Flink CDC builds the job another way for Flink 2.2: it depends on `flink-sql-connector-mysql-cdc`, the SQL jar, which carries `guava31`, next to `flink-shaded-guava` 33.4.0-jre-20.0 (checked Dec 2026). The lab did not build that pom.
+
+The same missing package is the subject of [FLINK-39429](https://issues.apache.org/jira/browse/FLINK-39429), opened on 13 April 2026 for Flink CDC 3.6.0 on Flink 2.2 with the PostgreSQL connector and still open on 14 December 2026. There the missing class is `ThreadFactoryBuilder`, when the job reads. The lab ran MySQL only.
+
+## Prevent it
+
+- Pin the Flink image and the connector jar in the same file, and upgrade them in the same change. Read the [matrix](#the-compatibility-matrix) row of the new version first.
+- From Flink CDC 3.6.0 on, take the build whose suffix is your Flink line: `-1.20` or `-2.2`.
+- Keep one jar per connector in `lib`. Remove the old jar in the change that adds the new one.
+- After every deploy, read the JobManager's `Classpath:` line: one connector jar, and the driver next to it from Flink CDC 3.1 on.
+- Alert on restarts, not only on `FAILED`. A mismatch that shows up in the TaskManager kept the job `RESTARTING` in the lab.
+- In a DataStream build, check where `flink-shaded-guava` comes from with `mvn dependency:tree -Dverbose`. A line that ends in `omitted for conflict` for the version the connector names means the job jar lacks it.
+- Run Flink CDC 3.7.0 on Java 11 or later.
+
+:::note[How OLake Go handles this]
+
+Flink is not part of OLake Go's architecture: each source driver ships as its own Docker image, as the [Docker CLI page](/docs/install/docker-cli/) says, so there is no connector jar to match to a Flink version. Its Iceberg writer does have a version requirement of its own: it is a Java process that needs Java 17 or later. On an older Java it stops with `java.lang.UnsupportedClassVersionError: io/olake/iceberg/OlakeRpcServer has been compiled by a more recent version of the Java Runtime (class file version 61.0)`, as the [Iceberg writer troubleshooting page](/docs/writers/iceberg/troubleshooting-local/) shows.
+
+:::
+
+<R.HowWeReproduced />
+
+## References
+
+- Apache Flink CDC (checked Dec 2026): [connectors overview with the supported Flink versions](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/overview/), [MySQL CDC connector](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/mysql-cdc/), [DataStream API package guidance](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/datastream-api-package-guidance/), [FAQ](https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/faq/faq/)
+- Maven Central: [`org.apache.flink:flink-sql-connector-mysql-cdc`](https://repo1.maven.org/maven2/org/apache/flink/flink-sql-connector-mysql-cdc/), [`com.ververica:flink-sql-connector-mysql-cdc`](https://repo1.maven.org/maven2/com/ververica/flink-sql-connector-mysql-cdc/), [`com.alibaba.ververica:flink-sql-connector-mysql-cdc`](https://repo1.maven.org/maven2/com/alibaba/ververica/flink-sql-connector-mysql-cdc/)
+- Apache Flink source at the release tags: see the table under [Why it happens](#why-it-happens)
+- Issues: [flink-cdc#1010](https://github.com/apache/flink-cdc/issues/1010), `guava18` on Flink 1.14 (closed); [FLINK-39429](https://issues.apache.org/jira/browse/FLINK-39429), `guava31` on Flink 2.2 (open)
+- Related runbooks: [MySQL binlog retention and error 1236](/docs/runbooks/mysql/binlog-retention-error-1236/), with a Flink CDC job whose binlog position was purged; [Kafka Connect connector class not found](/docs/runbooks/kafka-connect/connector-class-not-found/), the same kind of problem for Kafka Connect plug-ins

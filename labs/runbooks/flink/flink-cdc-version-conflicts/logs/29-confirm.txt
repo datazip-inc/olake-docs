@@ -1,0 +1,83 @@
+
+## a cluster with Flink CDC 3.5.0 and 3.7.0 built for Flink 2.2 in lib, as in the two-jars case
+
+## 1. the Flink and Java versions
+
+$ curl -s localhost:18391/overview | jq -r '."flink-version"'
+2.2.2
+
+
+$ docker exec rbf-cdc-versions-taskmanager-1 java -version
+openjdk version "17.0.21.1" 2026-11-17
+OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)
+OpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)
+
+
+## 2. the connector jars in lib, and their order on the class path
+
+$ docker exec rbf-cdc-versions-jobmanager-1 ls /opt/flink/lib
+flink-cep-2.2.2.jar
+flink-connector-files-2.2.2.jar
+flink-csv-2.2.2.jar
+flink-dist-2.2.2.jar
+flink-json-2.2.2.jar
+flink-scala_2.12-2.2.2.jar
+flink-sql-connector-mysql-cdc-3.5.0.jar
+flink-sql-connector-mysql-cdc-3.7.0-2.2.jar
+flink-table-api-java-uber-2.2.2.jar
+flink-table-planner-loader-2.2.2.jar
+flink-table-runtime-2.2.2.jar
+log4j-1.2-api-2.25.3.jar
+log4j-api-2.25.3.jar
+log4j-core-2.25.3.jar
+log4j-layout-template-json-2.25.3.jar
+log4j-slf4j-impl-2.25.3.jar
+mysql-connector-java-8.0.27.jar
+
+
+$ docker logs rbf-cdc-versions-jobmanager-1 2>&1 | grep -m1 ' Classpath: ' | sed 's/.* Classpath: //' | tr ':' '\n' | grep -n -E 'cdc|mysql-connector'
+6:/opt/flink/lib/flink-sql-connector-mysql-cdc-3.5.0.jar
+7:/opt/flink/lib/flink-sql-connector-mysql-cdc-3.7.0-2.2.jar
+16:/opt/flink/lib/mysql-connector-java-8.0.27.jar
+
+
+## 3. the release and build of each connector jar
+
+$ unzip -p work/jars/flink-sql-connector-mysql-cdc-3.5.0.jar 'META-INF/maven/*/flink-sql-connector-mysql-cdc/pom.properties'
+#Created by Apache Maven 3.8.6
+version=3.5.0
+groupId=org.apache.flink
+artifactId=flink-sql-connector-mysql-cdc
+
+
+$ unzip -p work/jars/flink-sql-connector-mysql-cdc-3.7.0-2.2.jar 'META-INF/maven/*/flink-sql-connector-mysql-cdc/pom.properties'
+#Created by Apache Maven 3.9.16
+groupId=org.apache.flink
+artifactId=flink-sql-connector-mysql-cdc
+version=3.7.0-2.2
+
+
+## 4. the relocated Guava in Flink and in the connector jar
+
+$ docker cp rbf-cdc-versions-jobmanager-1:/opt/flink/lib/flink-dist-2.2.2.jar work/
+
+
+$ unzip -l work/flink-dist-2.2.2.jar | grep -o 'org/apache/flink/shaded/guava[0-9]*' | sort -u
+org/apache/flink/shaded/guava33
+
+
+$ unzip -l work/jars/flink-sql-connector-mysql-cdc-3.7.0-2.2.jar | grep -o 'org/apache/flink/shaded/guava[0-9]*' | sort -u
+org/apache/flink/shaded/guava31
+
+
+## 5. a job that was accepted: its newest exception and its restarts
+the SQL client submitted job ad3b2f60ca19026eae80d9f38d671fdb; 30 seconds later:
+
+$ curl -s localhost:18391/jobs/ad3b2f60ca19026eae80d9f38d671fdb/exceptions | jq -r '.exceptionHistory.entries[0].stacktrace' | grep -v -E '^\s+(at |\.\.\.)'
+java.lang.NoSuchMethodError: 'void org.apache.flink.connector.base.source.reader.fetcher.SingleThreadFetcherManager.<init>(org.apache.flink.connector.base.source.reader.synchronization.FutureCompletingBlockingQueue, java.util.function.Supplier)'
+
+
+
+$ curl -s 'localhost:18391/jobs/ad3b2f60ca19026eae80d9f38d671fdb/metrics?get=numRestarts'
+[{"id":"numRestarts","value":"7"}]
+state after cancel: CANCELED
