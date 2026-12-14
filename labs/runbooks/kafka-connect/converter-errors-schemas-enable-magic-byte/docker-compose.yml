@@ -1,0 +1,99 @@
+# Lab: Kafka Connect converter errors: schemas.enable, Unknown magic byte, Schema Registry.
+# File sinks from Apache Kafka read the same topics with the JSON converter and with the Confluent
+# Avro converter, which keeps its schemas in a Confluent Schema Registry. A second registry with its
+# own, empty store starts only in the step that needs it. Nothing is published on the host except
+# the Kafka Connect REST port.
+#
+#   ./run.sh fetch && ./run.sh up                                   Kafka Connect 4.3.1, Avro converter 8.4.1
+#   CONNECT_IMAGE=quay.io/debezium/connect:1.9.7.Final ./run.sh up  Kafka Connect 3.2.0, Avro converter 7.0.1
+name: kc-converter-errors
+
+services:
+  kafka:
+    image: apache/kafka:4.3.1
+    mem_limit: 704m
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx320m
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx96m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:8.4.1
+    # The steps also run kafka-avro-console-producer in this container, with a heap of its own.
+    mem_limit: 768m
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9092
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xms128m -Xmx256m
+    healthcheck:
+      # The image has no curl.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/subjects', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  # A second registry on the same Kafka cluster, with its own store topic and group, so it holds
+  # none of the first one's schemas. Started by `./run.sh schema-id` only.
+  schema-registry-b:
+    image: confluentinc/cp-schema-registry:8.4.1
+    profiles: ["second-registry"]
+    mem_limit: 512m
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry-b
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9092
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC: _schemas_b
+      SCHEMA_REGISTRY_SCHEMA_REGISTRY_GROUP_ID: schema-registry-b
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xms128m -Xmx256m
+    healthcheck:
+      # The image has no curl.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/subjects', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  connect:
+    image: ${CONNECT_IMAGE:-quay.io/debezium/connect:3.7.1.Final}
+    mem_limit: 1536m
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    ports:
+      - "${CONNECT_PORT:-18321}:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: lab-converters
+      CONFIG_STORAGE_TOPIC: lab_converters_configs
+      OFFSET_STORAGE_TOPIC: lab_converters_offsets
+      STATUS_STORAGE_TOPIC: lab_converters_statuses
+      OFFSET_FLUSH_INTERVAL_MS: 5000
+      HEAP_OPTS: -Xms256M -Xmx768M
+      # The file connectors that ship with Kafka have not been on the plugin path by default since
+      # Kafka 3.1.1, so their jar is added. /kafka/converters holds the Avro converter archive from
+      # Confluent Hub, or nothing on the 1.9.7.Final image, which has converter 7.0.1 in /kafka/libs.
+      CONNECT_PLUGIN_PATH: "/kafka/connect,/kafka/converters,/kafka/libs/connect-file-${KAFKA_VERSION:-4.3.1}.jar"
+    volumes:
+      - ./work/converters/${AVRO_VERSION:-8.4.1}:/kafka/converters:ro
