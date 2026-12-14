@@ -141,6 +141,30 @@ const CommunityIndexPage = () => {
 
   const communityMeets = [
     {
+      title: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      subtitle:
+        'The OLake engineering team walks through OLake Go v1.0: Streams V2, GitOps and Kafka upsert for Apache Iceberg, with live demos of GitOps and Kafka upsert, plus snapshot expiry in OLake Fusion.',
+      route: '/webinar/w-16-olake-go-v1-release',
+      img: `/img/webinars/w-16-olake-go-v1-release.webp`,
+      alt: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '26 November 2026'
+    },
+    {
+      title: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      subtitle:
+        'Spark, Snowflake, Athena and Databricks each support different Iceberg delete formats. Ankit Sharma, Lead Engineer at OLake, explains equality deletes, position deletes and deletion vectors, and demos Postgres CDC into Snowflake Horizon with the same table queried from Snowflake and Spark.',
+      route: '/webinar/w-17-iceberg-deletes-write-once-query-anywhere',
+      img: `/img/webinars/w-17-iceberg-deletes-write-once-query-anywhere.webp`,
+      alt: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '15 October 2026'
+    },
+    {
       title: 'OLake 10th Community Meetup',
       subtitle:
         "OLake Community Call | Engineers, Contributors & What's Next. We're moving into double digits with these calls. We'll talk openly about where OLake is headed next, new integrations (S3, MSSQL, DB2), MOR→COW improvements, Kubernetes enhancements, and community highlights. Join us for an open discussion—questions, ideas, and feedback welcome.",
