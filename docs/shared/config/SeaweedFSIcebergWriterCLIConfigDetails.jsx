@@ -1,11 +1,30 @@
 import React from 'react';
-import Admonition from '@theme/Admonition';
 
 const AUTH_NONE = 'none';
 const AUTH_OAUTH2 = 'oauth2';
 const AUTH_TOKEN = 'token';
 const AUTH_COMMON = [AUTH_NONE, AUTH_OAUTH2, AUTH_TOKEN];
 const AUTH_WITH_KEYS = [AUTH_OAUTH2, AUTH_TOKEN];
+
+const SEAWEEDFS_REST_CATALOG_URL_DESCRIPTION = (
+  <>
+    Specifies the endpoint URL for the SeaweedFS Iceberg REST catalog.
+    <br />
+    <strong>Linux:</strong> Use machine&apos;s IP (e.g., <code>http://192.168.1.100:8181</code>)
+    <br />
+    <strong>macOS:</strong> Use <code>http://host.docker.internal:8181</code>
+  </>
+);
+
+const SEAWEEDFS_S3_ENDPOINT_DESCRIPTION = (
+  <>
+    Endpoint for the SeaweedFS S3 gateway.
+    <br />
+    <strong>Linux:</strong> Use machine&apos;s IP (e.g., <code>http://192.168.1.100:8333</code>)
+    <br />
+    <strong>macOS:</strong> Use <code>http://host.docker.internal:8333</code>
+  </>
+);
 
 const FIELDS = [
   {
@@ -22,8 +41,7 @@ const FIELDS = [
     parameter: 'rest_catalog_url',
     required: true,
     sample: 'http://<SEAWEEDFS_HOST>:8181',
-    description:
-      'Endpoint of the SeaweedFS Iceberg REST catalog, which listens on port `8181` by default. Enter the base URL without a path.',
+    description: SEAWEEDFS_REST_CATALOG_URL_DESCRIPTION,
   },
   {
     id: 'iceberg-s3-path',
@@ -31,8 +49,7 @@ const FIELDS = [
     parameter: 'iceberg_s3_path',
     required: true,
     sample: 's3://<TABLE_BUCKET>',
-    description:
-      'Table bucket that holds the Iceberg tables. In SeaweedFS, each table bucket is one Iceberg catalog. A standard S3 bucket does not work here.',
+    description: 'Table bucket used as the Iceberg warehouse.',
   },
   {
     id: 'rest-auth-type',
@@ -41,7 +58,7 @@ const FIELDS = [
     required: true,
     getDynamicSample: (authType) => authType || 'none',
     description:
-      'Authentication method that OLake Go uses for REST catalog requests. Use `none` only when SeaweedFS runs without S3 credentials.',
+      'Authentication method OLake Go uses for REST catalog requests. Set to match your catalog\'s authentication requirement.',
   },
   {
     id: 's3-endpoint',
@@ -49,8 +66,7 @@ const FIELDS = [
     parameter: 's3_endpoint',
     required: true,
     sample: 'http://<SEAWEEDFS_HOST>:8333',
-    description:
-      'Endpoint of the SeaweedFS S3 gateway, which listens on port `8333` by default. OLake Go writes the data and delete files here using path-style access.',
+    description: SEAWEEDFS_S3_ENDPOINT_DESCRIPTION,
   },
   {
     id: 'token',
@@ -59,7 +75,7 @@ const FIELDS = [
     required: true,
     sample: 'abc...xyz',
     description:
-      'Bearer token sent in the Authorization header of every REST catalog request. Request it from the SeaweedFS token endpoint. The token expires after one hour.',
+      'Specifies the Bearer token sent in the Authorization header for authenticating with the REST catalog service.',
   },
   {
     id: 'credential',
@@ -67,8 +83,7 @@ const FIELDS = [
     parameter: 'credential',
     required: true,
     sample: '<ACCESS_KEY>:<SECRET_KEY>',
-    description:
-      'SeaweedFS S3 access key and secret key, formatted as `access_key:secret_key`. SeaweedFS uses the access key as the OAuth2 client ID and the secret key as the client secret.',
+    description: 'SeaweedFS S3 access key and secret key, formatted as `access_key:secret_key`.',
   },
   {
     id: 'oauth2-uri',
@@ -77,51 +92,42 @@ const FIELDS = [
     required: true,
     sample: 'http://<SEAWEEDFS_HOST>:8181/v1/oauth/tokens',
     description:
-      'OAuth2 token endpoint of the SeaweedFS catalog, which is `rest_catalog_url` followed by `/v1/oauth/tokens`. OLake Go uses it with `credential` to request an access token in every sync.',
+      'URL of the SeaweedFS OAuth2 token endpoint: `rest_catalog_url` followed by `/v1/oauth/tokens`.',
   },
   {
     id: 'aws-access-key',
     authTypes: AUTH_WITH_KEYS,
     parameter: 'aws_access_key',
-    required: true,
     sample: 'XXX',
-    description:
-      'S3 access key configured in SeaweedFS. OLake Go uses it to sign the data file uploads to the S3 gateway.',
+    description: 'S3 access key configured in SeaweedFS.',
   },
   {
     id: 'aws-secret-key',
     authTypes: AUTH_WITH_KEYS,
     parameter: 'aws_secret_key',
-    required: true,
     sample: 'XXX',
-    description: 'S3 secret key that belongs to `aws_access_key`.',
+    description: 'S3 secret key configured in SeaweedFS.',
   },
   {
     id: 'aws-access-key-none',
     authTypes: [AUTH_NONE],
     parameter: 'aws_access_key',
-    required: true,
     sample: 'any',
-    description:
-      'SeaweedFS accepts any value when it runs without S3 credentials, but a sync fails when the key is missing.',
+    description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
   },
   {
     id: 'aws-secret-key-none',
     authTypes: [AUTH_NONE],
     parameter: 'aws_secret_key',
-    required: true,
     sample: 'any',
-    description:
-      'SeaweedFS accepts any value when it runs without S3 credentials, but a sync fails when the key is missing.',
+    description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
   },
   {
     id: 'aws-region',
     authTypes: AUTH_COMMON,
     parameter: 'aws_region',
-    required: true,
     sample: 'us-east-1',
-    description:
-      'Region that OLake Go sends with S3 requests. SeaweedFS accepts any value, but the destination check fails when the key is missing.',
+    description: 'Region sent with S3 requests. By default, SeaweedFS accepts any value.',
   },
   {
     id: 'catalog-name',
@@ -137,7 +143,7 @@ const FIELDS = [
     parameter: 'arrow_writes',
     sample: 'false/true',
     description:
-      'Writes the data and delete files with the Apache Arrow based writer and registers them in Iceberg.',
+      'Writes data and delete files using Apache Arrow based writer and registers them in Iceberg.',
   },
 ];
 
@@ -206,11 +212,6 @@ export default function SeaweedFSIcebergWriterCLIConfigDetails({ authType }) {
           ))}
         </tbody>
       </table>
-
-      <Admonition type="note" title="Catalog Name for SeaweedFS">
-        Keep the <strong>catalog name</strong> to lowercase letters and underscores. The SeaweedFS form in the OLake UI
-        accepts only these characters, so the same name then works in both the CLI and the UI.
-      </Admonition>
     </>
   );
 }
