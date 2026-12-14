@@ -126,6 +126,7 @@ olakego/source-[SOURCE-TYPE]:latest \\
                 <li><Link to="/docs/writers/iceberg/catalog/glue/?tab=glue-cli#configuration">AWS Glue Catalog configuration</Link></li>
                 <li><Link to="/docs/writers/iceberg/catalog/rest/?tab=rest-cli">Generic REST Catalog configuration</Link></li>
                 <li><Link to="/docs/writers/iceberg/catalog/rest/?rest-catalog=lakekeeper&tab=lakekeeper-cli#configuration-1">Lakekeeper Catalog configuration</Link></li>
+                <li><Link to="/docs/writers/iceberg/catalog/rest/?rest-catalog=seaweedfs&tab=seaweedfs-cli#seaweedfs-configuration">SeaweedFS Catalog configuration</Link></li>
                 <li><Link to="/docs/writers/iceberg/catalog/rest/?rest-catalog=nessie&tab=nessie-cli#configuration-2">Nessie Catalog configuration</Link></li>
                 <li><Link to="/docs/writers/iceberg/catalog/rest/?rest-catalog=s3-tables&tab=s3tables-cli#configuration-3">S3 Tables Catalog configuration</Link></li>
                 <li><Link to="/docs/writers/iceberg/catalog/rest/?rest-catalog=unity&tab=unity-cli#configuration-4">Unity Catalog configuration</Link></li>
