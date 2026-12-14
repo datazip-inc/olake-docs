@@ -7,7 +7,7 @@ export const HERO = {
   headlineTail: 'Apache Iceberg',
   body: 'High-throughput ingestion into Apache Iceberg and Parquet with OLake Go, and automated Iceberg table maintenance with OLake Fusion',
   /** Shown above the buttons with a copy button. */
-  installCommand: 'curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | ENABLE_OPTIMIZATION="true" docker compose --profile fusion -f - up -d',
+  installCommand: 'curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | docker compose -f - up -d',
   primary: { label: 'Try OLake', href: '/docs/getting-started/quickstart/' },
   secondary: { label: 'Github', href: GITHUB_REPO_URL, external: true }
 }
