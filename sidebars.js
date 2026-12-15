@@ -484,6 +484,12 @@ const runbooksSidebar = {
     },
     {
       type: 'category',
+      label: 'Airbyte',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/airbyte/docker-compose-to-abctl', label: 'Docker Compose to abctl' }]
+    },
+    {
+      type: 'category',
       label: 'Apache Iceberg',
       collapsed: false,
       link: { type: 'doc', id: 'runbooks/iceberg/index' },

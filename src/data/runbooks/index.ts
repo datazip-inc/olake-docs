@@ -5,7 +5,7 @@
  */
 import { PEOPLE, type Person } from '@site/src/data/integrations'
 
-export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'flink' | 'iceberg'
+export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'flink' | 'airbyte' | 'iceberg'
 
 export interface RunbookFamily {
   id: RunbookFamilyId
@@ -72,6 +72,14 @@ export const FAMILIES: Record<RunbookFamilyId, RunbookFamily> = {
     product: 'Apache Flink CDC',
     owner: 'the Apache Software Foundation',
     docs: 'https://nightlies.apache.org/flink/flink-cdc-docs-stable/',
+    relation: 'alternative'
+  },
+  airbyte: {
+    id: 'airbyte',
+    label: 'Airbyte',
+    product: 'Airbyte',
+    owner: 'Airbyte, Inc.',
+    docs: 'https://docs.airbyte.com/platform/deploying-airbyte',
     relation: 'alternative'
   },
   iceberg: {
