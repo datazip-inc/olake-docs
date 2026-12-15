@@ -21,7 +21,12 @@ Rules for a lab:
 
 The fixes on a runbook work without OLake. Each page says once, in a `:::note[How OLake Go handles this]` block above the references, what OLake does in the same situation, quoting its documentation. Say so plainly when OLake has the same limit.
 
-The note ends with one line that starts with **To try it:** and links a next step: the integration guide for that source (`/docs/integrations/`), or a quickstart (`/docs/getting-started/quickstart/`, `/docs/fusion/getting-started/`). Keep it to one sentence, and claim nothing the linked page does not show.
+The note ends with one sentence that starts with **To try it:** and has exactly one link:
+
+- On a page about another tool (Debezium, Kafka Connect, an Iceberg maintenance procedure), say plainly what OLake does not need or does for you, and link the matching integration guide (`/docs/integrations/`) or a quickstart (`/docs/getting-started/quickstart/`, `/docs/fusion/getting-started/`).
+- On a page about a database setting that OLake needs too (PostgreSQL, MySQL, SQL Server), keep it a pointer to the OLake set-up guide for that database (`/docs/connectors/`).
+
+Claim nothing the note above it or the linked page does not show.
 
 ## Runs on managed services and with other tools
 
