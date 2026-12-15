@@ -44,6 +44,7 @@ export function useAskOlake(
   const id = useRef(latest?.id ?? newId())
   const memory = useRef<Memory>({
     summary: latest?.summary ?? '',
+    summaryProof: latest?.summaryProof ?? '',
     summarized: latest?.summarized ?? 0
   })
   const request = useRef<AbortController | null>(null)
@@ -85,7 +86,7 @@ export function useAskOlake(
       const unsummarised = turns.filter((turn) => turn.id).slice(memory.current.summarized)
       const history = unsummarised
         .slice(-MAX_HISTORY_TURNS)
-        .map(({ question, answer }) => ({ question, answer }))
+        .map(({ question, answer, proof }) => ({ question, answer, proof }))
       const skipped = unsummarised.length - history.length
 
       setError(null)
@@ -99,6 +100,7 @@ export function useAskOlake(
           answer: '',
           sources: [],
           id: null,
+          proof: null,
           uncertain: false,
           stopped: false,
           vote: null
@@ -114,6 +116,7 @@ export function useAskOlake(
               question,
               history,
               summary: memory.current.summary,
+              summary_proof: memory.current.summaryProof,
               pass: await getPass(
                 apiUrl,
                 captchaSiteKey,
@@ -149,6 +152,7 @@ export function useAskOlake(
               if (typeof data.summary === 'string') {
                 memory.current = {
                   summary: data.summary,
+                  summaryProof: String(data.summary_proof || ''),
                   summarized:
                     memory.current.summarized + skipped + (Number(data.summarized_turns) || 0)
                 }
@@ -156,6 +160,7 @@ export function useAskOlake(
               updateLast((turn) => ({
                 ...turn,
                 id: data.id,
+                proof: typeof data.proof === 'string' ? data.proof : null,
                 answer: data.answer,
                 sources: Array.isArray(data.sources) ? data.sources : [],
                 uncertain: Boolean(data.uncertain)
@@ -196,6 +201,7 @@ export function useAskOlake(
     id.current = conversation?.id ?? newId()
     memory.current = {
       summary: conversation?.summary ?? '',
+      summaryProof: conversation?.summaryProof ?? '',
       summarized: conversation?.summarized ?? 0
     }
     setIsLoading(false)
