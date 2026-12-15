@@ -127,7 +127,8 @@ const FIELDS = [
     authTypes: AUTH_COMMON,
     parameter: 'aws_region',
     sample: 'us-east-1',
-    description: 'Region sent with S3 requests. By default, SeaweedFS accepts any value.',
+    description:
+      'Region sent with S3 requests. The connection check fails if it is not set. By default, SeaweedFS accepts any value.',
   },
   {
     id: 'catalog-name',

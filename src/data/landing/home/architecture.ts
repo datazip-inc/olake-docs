@@ -40,6 +40,7 @@ export const ARCHITECTURE_GROUPS: ChipGroup[] = [
       'S3 Tables',
       'MinIO AIStor Tables',
       'Nessie',
+      'SeaweedFS',
       'Hive',
       'JDBC',
       'REST'
