@@ -11,6 +11,8 @@
  *   - if the page also names runs on managed services or with other tools (`reproduced.services`),
  *     those have a date, versions and folders under labs/runbooks/service-runs that exist;
  *   - the page stays `unlisted: true` until `runbook.reviewer` names a second person;
+ *   - the page has a `:::note[How OLake ... handles this]` block, and that note gives the reader a
+ *     next step: a link to a quickstart or to an integration guide;
  *   - the page follows the writing rules the integration pages use (no em dashes or curly quotes,
  *     title and description lengths).
  */
@@ -28,6 +30,8 @@ const REPORT = process.argv.includes('--report')
 const TITLE_MAX = 60
 const DESC_MIN = 120
 const DESC_MAX = 160
+// A next step in the OLake note: a quickstart or a tested integration guide.
+const NEXT_STEP = /\]\(\/docs\/(getting-started\/quickstart\/|fusion\/getting-started\/|integrations\/)/
 
 const read = (p) => fs.readFileSync(p, 'utf8')
 const ids = (file, re) => [...read(path.join(ROOT, file)).matchAll(re)].map((m) => m[1])
@@ -114,6 +118,14 @@ for (const file of fs.existsSync(DIR) ? walk(DIR) : []) {
 
   for (const tag of ['<R.Disclosure', '<R.Byline', '<R.HowWeReproduced']) {
     if (!body.includes(tag)) err(file, `page does not render ${tag} />`)
+  }
+  // The fixes on a page never depend on OLake, so the page says once, near the end, what OLake does in
+  // the same situation and where a reader can try it.
+  const note = body.match(/^:::note\[How OLake[^\]]*\]\n([\s\S]*?)\n:::$/m)
+  if (!note) {
+    err(file, 'page has no `:::note[How OLake ... handles this]` block')
+  } else if (!NEXT_STEP.test(note[1])) {
+    err(file, 'the "How OLake handles this" note has no next step: link a quickstart (/docs/getting-started/quickstart/ or /docs/fusion/getting-started/) or an integration guide (/docs/integrations/)')
   }
   if (!fm.unlisted && !r.reviewer) err(file, 'page is listed but has no reviewer: keep `unlisted: true` until a second person has reviewed it')
 

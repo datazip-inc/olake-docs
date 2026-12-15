@@ -17,8 +17,14 @@ Rules for a lab:
 - Keep the fix for the tool the page is about. A lab never "fixes" a failure by switching tools.
 - When a page changes, run the lab again and update `runbook.reproduced` in the page front matter. The date changes only when the lab is run.
 
+## The OLake note on a page
+
+The fixes on a runbook work without OLake. Each page says once, in a `:::note[How OLake Go handles this]` block above the references, what OLake does in the same situation, quoting its documentation. Say so plainly when OLake has the same limit.
+
+The note ends with one line that starts with **To try it:** and links a next step: the integration guide for that source (`/docs/integrations/`), or a quickstart (`/docs/getting-started/quickstart/`, `/docs/fusion/getting-started/`). Keep it to one sentence, and claim nothing the linked page does not show.
+
 ## Runs on managed services and with other tools
 
 Some runbooks also say what a managed database service or another tool does in the same situation. Those statements are backed by the runs under [`service-runs/`](service-runs/README.md): Amazon RDS, Aurora and DMS, Google Cloud SQL, Azure, and Debezium, Airbyte and Flink CDC. The cloud runs need an account, so they have a set-up script and a teardown script where the other labs have a Compose file. A page that uses them names the folders in `runbook.reproduced.services` in its front matter, with the date of those runs.
 
-`node scripts/runbooks/check.mjs` checks that every runbook page points to a lab that exists, and that the service-run folders it names exist.
+`node scripts/runbooks/check.mjs` checks that every runbook page points to a lab that exists, and that the service-run folders it names exist, and that the page has the OLake note with a next-step link.
