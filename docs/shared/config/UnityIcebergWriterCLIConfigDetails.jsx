@@ -23,7 +23,7 @@ const FIELDS = [
     authTypes: AUTH_ALL,
     parameter: 'rest_catalog_url',
     required: true,
-    sample: 'https://1234567890123456.1.gcp.databricks.com/',
+    sample: 'https://1234567890123456.1.gcp.databricks.com/api/2.1/unity-catalog/iceberg-rest',
     description:
       'Databricks workspace URL with Unity Catalog REST API endpoint. Use your actual workspace URL.',
   },
@@ -34,6 +34,23 @@ const FIELDS = [
     required: true,
     sample: 'workspace',
     description: 'Name of the catalog in Unity.',
+  },
+  {
+    id: 'rest-auth-type',
+    authTypes: AUTH_ALL,
+    parameter: 'rest_auth_type',
+    required: true,
+    getDynamicSample: (authType) => {
+      const authTypeLabels = {
+        'personal-access-token': 'Personal Access Token (PAT)',
+        'oauth2-m2m': 'OAuth2 M2M',
+        'oauth2-u2m': 'OAuth2 U2M',
+        'token-federation': 'Token Federation',
+      };
+      return authTypeLabels[authType] || 'Personal Access Token (PAT)';
+    },
+    description:
+      'Authentication method OLake Go uses for Unity Catalog REST API requests. Set to match your workspace\'s authentication configuration.',
   },
   {
     id: 'pat-token',
@@ -90,9 +107,9 @@ const FIELDS = [
     id: 'scope',
     authTypes: [AUTH_M2M],
     parameter: 'scope',
-    sample: 'PRINCIPAL_ROLE:ALL',
+    sample: 'all-apis',
     description:
-      'Required for OAuth2 client-credentials authentication along with REST Auth URI and REST Credential. Tells the OAuth2 server what level of access to grant, space-separated if requesting more than one. Values are catalog-specific.',
+      'OAuth2 scope sent to the Databricks token endpoint, along with REST Auth URI and REST Credential. Databricks uses `all-apis`.',
   },
   {
     id: 'arrow-writes',
@@ -162,7 +179,7 @@ export default function UnityIcebergWriterCLIConfigDetails({ authType }) {
             <tr key={field.id}>
               <td>{renderParameter(field.parameter, field.required)}</td>
               <td>
-                <code>{field.sample}</code>
+                <code>{field.getDynamicSample ? field.getDynamicSample(authType) : field.sample}</code>
               </td>
               <td>{renderDescription(field.description)}</td>
             </tr>
@@ -171,7 +188,7 @@ export default function UnityIcebergWriterCLIConfigDetails({ authType }) {
       </table>
 
       <Admonition type="note" title="Catalog Name Supported for v0.3.5 and above">
-        For the <strong>catalog name</strong>, OLake Go only supports lowercase letters and
+        For the <strong>catalog name</strong>, OLake Go only supports lowercase letters, numbers (<strong>v0.12.1 and above</strong>) and
         underscores. Spaces and special characters are not supported.
       </Admonition>
     </>

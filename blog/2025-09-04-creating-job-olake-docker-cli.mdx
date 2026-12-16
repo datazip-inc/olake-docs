@@ -1,13 +1,14 @@
 ---
 title: "Create OLake Go Replication Jobs: Postgres to Iceberg Docker CLI"
+seo_title: "OLake Go Docker CLI: Postgres to Iceberg Job Setup"
 description: "Step-by-step guide to creating OLake Go replication jobs via Docker CLI. Configure Postgres sources, Iceberg destinations, CDC, partitioning, and scheduling."
 slug: creating-job-olake-docker-cli
 authors: [akshay, vishal]
-tags: [iceberg,replication]
+tags: [iceberg, replication, how-to]
 image: /img/blog/cover/pipeline-on-olake.webp
 ---
 
-# From Postgres to Iceberg: Creating OLake Jobs with Docker CLI and UI
+## From Postgres to Iceberg: Creating OLake Jobs with Docker CLI and UI
 
 ![Creating OLake Replication Jobs](/img/blog/cover/pipeline-on-olake.webp)
 
@@ -17,7 +18,7 @@ Today, there's no shortage of options—platforms like Fivetran, Airbyte, Debezi
 
 That's where OLake Go comes in. Instead of forcing you into one way of working, OLake Go focuses on making replication into Apache Iceberg (and other destinations) straightforward, fast, and adaptable. You can choose between a guided UI experience for simplicity or a Docker CLI flow for automation and DevOps-style control.
 
-In this blog, we'll walk through how to set up a replication job in OLake Go, step by step. We'll start with the UI wizard for those who prefer a visual setup, then move on to the CLI-based workflow for teams that like to keep things in code. By the end, you'll have a job that continuously replicates from [Postgres to Apache Iceberg (Glue Catalog)](/iceberg/postgres-to-iceberg-using-glue) with CDC, normalization, filters, partitioning, and scheduling—all running seamlessly.
+In this blog, we'll walk through how to set up a replication job in OLake Go, step by step. We'll start with the UI wizard for those who prefer a visual setup, then move on to the CLI-based workflow for teams that like to keep things in code. By the end, you'll have a job that continuously replicates from [Postgres to Apache Iceberg (Glue Catalog)](/blog/postgres-to-iceberg-using-glue) with CDC, normalization, filters, partitioning, and scheduling—all running seamlessly.
 
 ## Two Setup Styles (pick what fits you)
 
@@ -86,7 +87,7 @@ Pick the sync mode and toggle **Normalization**.
 ![OLake create job stream selection for Postgres to Iceberg with Full Refresh + CDC on fivehundred](/img/docs/getting-started/create-your-first-job/job-stream-select.webp)
 
 Let's make the destination query-friendly. Open **Partitioning** → choose `dropoff_datetime` → **year**.  
-Want more? Read the [Partitioning Guide](/docs/writers/parquet/partitioning).
+Want more? Read the [Partitioning Guide](/docs/writers/iceberg/partitioning).
 
 ![OLake partitioning UI for stream fivehundred using dropoff_datetime and year fields in Iceberg](/img/docs/getting-started/create-your-first-job/job-stream-partition.webp)
 
@@ -137,7 +138,7 @@ Use the stepper to jump between **Source** and **Destination**.
 ![OLake destination config edit screen for Postgres Iceberg job with AWS Glue write guide](/img/docs/getting-started/create-your-first-job/job-edit-destination.webp)
 
 > 🔄 **Need to change Partitioning / Filter / Normalization for an existing stream?**  
-> Unselect the stream → **Save** → reopen **Edit Streams** → re-add it with new settings.
+> Edit it on the stream in **Edit Streams** and save. OLake Go clears only the affected streams and rebuilds them on the next run ([Clear Destination scenarios](/docs/getting-started/job-level-properties/#scenarios-to-trigger-clear-destination)).
 
 **Pause Job** — Temporarily stop runs. You'll find paused jobs under **Inactive Jobs**, where you can **Resume** any time.
 
@@ -166,7 +167,7 @@ Prefer terminals, PR reviews, and repeatable runs? Let's do the same pipeline vi
 ### How the CLI flow works
 
 1. **Configure source & destination** (JSON files)  
-2. **Discover streams** → writes a `streams.json`  
+2. **Discover streams** → writes `selected_streams.json` and `available_streams.json`  
 3. **Edit stream configuration** (normalization, filters, partitions, sync mode)  
 4. **Run the sync**  
 5. **Monitor with `stats.json`**
@@ -197,14 +198,14 @@ We'll put everything under `/path/to/config/`.
   "ssl": { "mode": "require" },
   "update_method": {
     "replication_slot": "replication_slot",
-    "intital_wait_time": 120
+    "publication": "olake_publication",
+    "initial_wait_time": 120
   },
-  "default_mode": "cdc",
   "max_threads": 6
 }
 ```
 
-> 📝 If you plan to run CDC, ensure a Postgres **replication slot** exists.
+> 📝 If you plan to run CDC, ensure a Postgres **replication slot** and a **publication** exist. With the `pgoutput` plugin, the `publication` field is required.
 > See: [Replication Slot Guide](/docs/connectors/postgres/setup/generic).
 
 **Destination — `destination.json`**
@@ -213,12 +214,13 @@ We'll put everything under `/path/to/config/`.
 {
   "type": "ICEBERG",
   "writer": {
+    "catalog_type": "glue",
+    "catalog_name": "olake_iceberg",
     "iceberg_s3_path": "s3://vz-testing-olake/olake_cli_demo",
     "aws_region": "XXX",
     "aws_access_key": "XXX",
     "aws_secret_key": "XXX",
     "iceberg_db": "olake_cli_demo",
-    "grpc_port": 50051,
     "sink_rpc_server_host": "localhost"
   }
 }
@@ -226,7 +228,11 @@ We'll put everything under `/path/to/config/`.
 
 ### 2) Discover Streams
 
-This pulls available tables and writes `streams.json`.
+This pulls available tables and writes `selected_streams.json` and `available_streams.json` (all streams are selected).
+
+:::info
+The commands and examples below use OLake's current streams config: `selected_streams.json` + `available_streams.json`, in place of the older single `streams.json` file. Still on `streams.json`? See the [migration guide](/docs/core/configs/streams-migration) to switch, or the [Streams v1 reference](/docs/core/configs/streams-legacy) for the old format.
+:::
 
 ```bash
 docker run --pull=always \
@@ -245,36 +251,40 @@ docker run --pull=always \
 > ℹ️ Logs are also written to:
 > `/path/to/config/logs/sync_[YYYY-MM-DD]_[HH-MM-SS]/olake.log`
 
-### 3) Edit `streams.json`
+### 3) Edit `selected_streams.json`
 
-Select exactly what to move and how.
+Select exactly what to move and how. You edit only `selected_streams.json`. `available_streams.json` is read-only.
 
 * **Select streams** → keep only `fivehundred` under `"selected_streams"`.
 * **Normalization** → `"normalization": true`
-* **Filter** → `"filter": "dropoff_datetime >= \"2010-01-01 00:00:00\""`
+* **Filter** → a `"filter_config"` object with one condition, `dropoff_datetime >= "2010-01-01 00:00:00"`
 * **Partitioning** → `"partition_regex": "/{dropoff_datetime, year}"`
-* **Sync mode** → set the stream's `"sync_mode"` to `"cdc"`
+* **Sync mode** → set `"sync_mode"` to `"cdc"`
 
-**Minimal selection block**
-
-```json title="streams.json (selection)"
+```json title="selected_streams.json"
 {
   "selected_streams": {
     "public": [
       {
-        "partition_regex": "/{dropoff_datetime, year}",
         "stream_name": "fivehundred",
+        "sync_mode": "cdc",
+        "partition_regex": "/{dropoff_datetime, year}",
         "normalization": true,
-        "filter": "dropoff_datetime >= \"2010-01-01 00:00:00\""
+        "filter_config": {
+          "logical_operator": "and",
+          "conditions": [
+            { "column": "dropoff_datetime", "operator": ">=", "value": "2010-01-01 00:00:00" }
+          ]
+        }
       }
     ]
   }
 }
 ```
 
-**Full stream entry (showing supported modes)**
+**Stream metadata in `available_streams.json` (read-only, showing supported modes)**
 
-```json title="streams.json (stream detail)"
+```json title="available_streams.json"
 {
   "streams": [
     {
@@ -312,9 +322,10 @@ docker run --pull=always \
   -v "/path/to/config:/mnt/config" \
   olakego/source-postgres:latest \
   sync \
-  --config /mnt/config/streams.json \
-  --catalog /mnt/config/catalog.json \
-  --destination /mnt/config/destination.json
+  --config /mnt/config/source.json \
+  --destination /mnt/config/destination.json \
+  --selected-streams /mnt/config/selected_streams.json \
+  --available-streams /mnt/config/available_streams.json
 ```
 
 *Sync start*
@@ -325,16 +336,18 @@ docker run --pull=always \
 
 ### 5) Monitor Progress with `stats.json`
 
-A `stats.json` appears next to your configs:
+A `stats.json` appears next to your configs. The values below are a sample from a larger run, taken from the [Stats reference](/docs/install/docker-cli/#stats):
 
 ```json title="stats.json"
 {
-  "Estimated Remaining Time": "0.00 s",
-  "Memory": "367 mb",
-  "Running Threads": 0,
-  "Seconds Elapsed": "34.01",
-  "Speed": "14.70 rps",
-  "Synced Records": 500
+  "Writer Threads": 21,
+  "Synced Records": 14236868,
+  "Bytes Read": 9876543210,
+  "Speed": "76542.20 rps",
+  "Seconds Elapsed": "186.00",
+  "Estimated Remaining Time": "1642.00 s",
+  "Memory Usage Bytes": 2335248384,
+  "CPU Utilization": 0.9348
 }
 ```
 
@@ -354,9 +367,10 @@ docker run --pull=always \
   -v "/path/to/config:/mnt/config" \
   olakego/source-postgres:latest \
   sync \
-  --config /mnt/config/streams.json \
-  --catalog /mnt/config/catalog.json \
+  --config /mnt/config/source.json \
   --destination /mnt/config/destination.json \
+  --selected-streams /mnt/config/selected_streams.json \
+  --available-streams /mnt/config/available_streams.json \
   --state /mnt/config/state.json
 ```
 
@@ -386,7 +400,7 @@ More details: Check out our Postgres connector documentation for state file conf
     answer: <div>
       <ul>
         <li><strong>UI:</strong> Edit the partitioning on the stream directly. You can delete or update a partition without unselecting and re-adding the stream.</li>
-        <li><strong>CLI:</strong> Edit <code>streams.json</code> and re-run.</li>
+        <li><strong>CLI:</strong> Edit <code>selected_streams.json</code> and re-run.</li>
       </ul>
     </div>
   },
@@ -396,13 +410,14 @@ More details: Check out our Postgres connector documentation for state file conf
       <p>You need:</p>
       <ul>
         <li><strong>Docker</strong> installed and running</li>
-        <li><strong>PostgreSQL 10 or higher</strong> with WAL level set to <code>logical</code> for CDC</li>
+        <li><strong>PostgreSQL 11 or higher</strong> with WAL level set to <code>logical</code> for CDC</li>
         <li><strong>An Apache Iceberg catalog</strong> - AWS Glue, Hive, REST/Nessie, JDBC, or Polaris</li>
         <li><strong>An S3-compatible object store</strong> - AWS S3, MinIO, etc. - for data storage</li>
       </ul>
       <p>For CDC specifically, a Postgres replication slot must exist before the connector starts.</p>
       <p><strong>Important:</strong> Each OLake Go job must have its own <strong>dedicated replication slot and publication</strong>. Never share a replication slot across multiple OLake Go jobs - doing so will result in data loss and inconsistencies.</p>
-      <p>If you cannot modify WAL settings (for example, on a read replica), OLake Go also supports JDBC-based Full Refresh and bookmark-based Incremental modes that work with standard credentials and do not require a replication slot.</p>
+      <p>If you cannot modify WAL settings, OLake Go also supports JDBC-based Full Refresh and bookmark-based Incremental modes that work with standard credentials and do not require a replication slot.</p>
+      <p>CDC can also run against a read replica on PostgreSQL 16 and later, supported since OLake Go v0.9.1. PostgreSQL 15 and earlier replicas cannot publish logical replication, so connect CDC to the primary there.</p>
     </div>
   },
   {
@@ -432,12 +447,14 @@ More details: Check out our Postgres connector documentation for state file conf
       <pre>
         <code className="language-json">
 {`{
-  "Estimated Remaining Time": "1642.00",
-  "Memory": "2228 mb",
-  "Running Threads": 21,
-  "Seconds Elapsed": "186.00",
+  "Writer Threads": 21,
+  "Synced Records": 14236868,
+  "Bytes Read": 9876543210,
   "Speed": "76542.20 rps",
-  "Synced Records": 14236868
+  "Seconds Elapsed": "186.00",
+  "Estimated Remaining Time": "1642.00 s",
+  "Memory Usage Bytes": 2335248384,
+  "CPU Utilization": 0.9348
 }`}
         </code>
       </pre>
@@ -460,7 +477,7 @@ More details: Check out our Postgres connector documentation for state file conf
         <li><strong>Filter:</strong> Edit the filter conditions on the stream directly.</li>
         <li><strong>Partitioning:</strong> See <em>"Can I change partitioning later?" (Q3)</em> above.</li>
       </ul>
-      <p>For the CLI, update <code>streams.json</code> directly with the new settings and re-run the sync command.</p>
+      <p>For the CLI, update <code>selected_streams.json</code> directly with the new settings and re-run the sync command.</p>
     </div>
   },
 ]} />

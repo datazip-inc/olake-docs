@@ -1,19 +1,18 @@
 ---
 slug: olake-architecture-deep-dive
 title: "Deep dive into OLake Go architecture"
-description: "How OLake Go works under the hood: eight sources driven by one sync engine, chunked parallel backfills, native CDC, state management, the Arrow write path to Apache Iceberg, and Parquet on S3-compatible storage."
+description: "OLake Go architecture deep dive: eight sources, one sync engine, chunked parallel backfills, native CDC, state and the Arrow write path to Iceberg."
 image: /img/blog/cover/olake-architecture-deep-dive-cover.webp
 authors: [vaibhav]
-tags: [olake, iceberg, cdc, go]
+tags: [olake, iceberg, cdc, go, thought-leadership]
+promote: true
 ---
 
 import BlogCTA from '@site/src/components/BlogCTA';
 
-# Deep dive into OLake Go architecture
-
 ![Inside OLake Go's Architecture with schematic database, data flow, and network icon illustrations on a dark blue background](/img/blog/cover/olake-architecture-deep-dive-cover.webp)
 
-## TL;DR
+<TLDR>
 
 - **OLake Go** is an open-source, single-binary ingestion engine that replicates PostgreSQL, MySQL, MongoDB, Oracle, SQL Server, DB2, Kafka, and S3 into Apache Iceberg (or Parquet on object storage), with no Spark, Flink, Kafka, or Debezium in the pipeline.
 - One **sync engine** drives all eight sources. A source is just a small driver interface; parallel execution, retries, state tracking, and exactly-once delivery are all built once in the shared engine, not per source.
@@ -21,7 +20,9 @@ import BlogCTA from '@site/src/components/BlogCTA';
 - **CDC** tails each database's native log (Postgres WAL, MySQL binlog, MongoDB change streams, SQL Server CDC tables) and hands off from the initial load without losing or duplicating rows.
 - **Progress lives in `state.json` and in the Iceberg table itself**, so recovering from a crash means rereading a file, not rebuilding a running server.
 
-[OLake Go](https://github.com/datazip-inc/olake) is an open source ingestion engine that replicates data from transactional databases, Kafka, and S3 into Apache Iceberg tables, or as plain Parquet files on S3-compatible object storage. It is written in Go and runs as a single process: no Kafka cluster in the middle, no Spark or Flink job doing the writing, no Debezium server tailing your database.
+</TLDR>
+
+[OLake Go](https://github.com/datazip-inc/olake-go) is an open source ingestion engine that replicates data from transactional databases, Kafka, and S3 into Apache Iceberg tables, or as plain Parquet files on S3-compatible object storage. It is written in Go and runs as a single process: no Kafka cluster in the middle, no Spark or Flink job doing the writing, no Debezium server tailing your database.
 
 Moving operational data into a lakehouse sounds like a solved problem until you try to do it at scale. The first full load of a multi-terabyte table has to be split into parallel work, and it has to survive a crash at 80 percent without starting over. After the full load, changes have to keep flowing with low lag, which means speaking each database's native change protocol: logical replication in Postgres, the binlog in MySQL, change streams in MongoDB.
 
@@ -57,15 +58,20 @@ At the highest level, a sync is three stages connected by an in-process pipeline
 
 </div>
 
-Everything ships as one container image per source, and every image exposes the same command surface: `spec`, `check`, `discover`, `sync`, and `clear-destination`. To know more about what each command and its flags do, read the [commands and flags documentation](https://olake.io/docs/community/commands-and-flags).
+Everything ships as one container image per source, and every image exposes the same command surface: `spec`, `check`, `discover`, `sync`, and `clear-destination`. To know more about what each command and its flags do, read the [commands and flags documentation](/docs/community/commands-and-flags).
 
-A sync is fully described by JSON files passed as flags: the source config, the destination config, a `streams.json` selecting which streams to sync and how (sync mode, partitioning, filters, normalization), and a `state.json` carrying whatever the previous run learned. The process reads them, does its work, updates `state.json`, and exits:
+A sync is fully described by JSON files passed as flags: the source config, the destination config, a pair of streams files (`selected_streams.json` selecting which streams to sync and how: sync mode, partitioning, filters, normalization, and `available_streams.json` from discover), and a `state.json` carrying whatever the previous run learned. The process reads them, does its work, updates `state.json`, and exits:
+
+:::info
+The commands and examples below use OLake's current streams config: `selected_streams.json` + `available_streams.json`, in place of the older single `streams.json` file. Still on `streams.json`? See the [migration guide](/docs/core/configs/streams-migration) to switch, or the [Streams v1 reference](/docs/core/configs/streams-legacy) for the old format.
+:::
 
 ```sh
 docker run -v "$PWD:/mnt/config" olakego/source-postgres:latest sync \
   --config /mnt/config/source.json \
   --destination /mnt/config/destination.json \
-  --catalog /mnt/config/streams.json \
+  --selected-streams /mnt/config/selected_streams.json \
+  --available-streams /mnt/config/available_streams.json \
   --state /mnt/config/state.json
 ```
 
@@ -91,7 +97,7 @@ Discovery is the one phase where the differences between sources show up most cl
 
 - **Relational databases** have real catalogs, so the drivers query them directly (`information_schema` and its equivalents) and get exact column types, nullability, and primary keys.
 - **MongoDB** has no schema to ask for. The driver samples up to 10,000 documents from each end of the collection (newest and oldest, using `$natural` order) and resolves a schema from what it finds, so both old and recent document shapes are represented.
-- **S3** infers the schema from the first file of each stream, using the configured format parser (CSV, JSON, or Parquet).
+- **S3** infers the schema from the first file of each stream, using the configured format parser (CSV, JSON, XML, or Parquet).
 - **Kafka** samples recent messages from every partition of a topic and derives the schema from their decoded payloads.
 
 Discovery is its own phase, run by the `discover` command, not something every sync repeats. Each stream is inspected independently and some inspections are heavy (MongoDB samples thousands of documents per collection), so `discover` runs the per-stream schema work across a worker group whose size is capped by `--max-discover-threads`, 50 by default:
@@ -113,7 +119,7 @@ utils.ConcurrentInGroupWithRetry(a.GlobalConnGroup, streams, a.driver.MaxRetries
     })
 ```
 
-A thousand tables inspect in seconds rather than serially, and the merged result is written to `streams.json`.
+A thousand tables inspect in seconds rather than serially, and the merged result is written to `available_streams.json`, with a `selected_streams.json` alongside it.
 
 A later `sync` trusts that file for which streams to read and does not repeat the catalog inspection. Schema changes are still picked up, just by a different path: a new column or a widened type arrives in the data during the sync itself, and the Iceberg table is evolved to match on the fly, without anyone re-running `discover` (covered in [schema and type handling](#schema-and-type-handling)).
 
@@ -151,7 +157,7 @@ Which of these driver methods the engine actually calls for a given stream depen
 
 ## Sync modes
 
-Every stream carries its own sync mode in `streams.json`, so one sync can mix modes freely: a huge immutable events table on full refresh, a slowly changing dimension on incremental, and the hot transactional tables on CDC.
+Every stream carries its own sync mode in `selected_streams.json`, so one sync can mix modes freely: a huge immutable events table on full refresh, a slowly changing dimension on incremental, and the hot transactional tables on CDC.
 
 There are four modes:
 
@@ -174,7 +180,7 @@ if stream.SupportedSyncModes.Exists(types.CDC) && driver.CDCSupported() {
 }
 ```
 
-The generated `streams.json` is where you override that choice per stream, along with normalization, partitioning, filters, and append behavior.
+The generated `selected_streams.json` is where you override that choice per stream, along with normalization, partitioning, filters, and append behavior.
 
 ### What a record carries
 
@@ -205,7 +211,7 @@ A sync run therefore starts with a simple classification: every selected stream 
 
 The orchestrator is the shared engine layer that turns those buckets into actual work. It is the same code for all sources, which is why behaviors like retries, connection limits, and resumability are identical whether you are syncing Postgres or MongoDB.
 
-A `sync` starts by classifying the selected streams from `streams.json`. The only validation at this stage is of the catalog itself; a stream whose filter is malformed (too many conditions, a column that is not in the stream's schema, a value that does not parse) is skipped with a warning rather than failing the whole job. Before a single row is read, the [destination writer pool](#destinations-and-the-write-path) is built and its connection checked, so a bad destination config fails in seconds instead of after an hour of reading.
+A `sync` starts by classifying the selected streams from `selected_streams.json`. The only validation at this stage is of the streams files themselves; a stream whose filter is malformed (too many conditions, a column that is not in the stream's schema, a value that does not parse) is skipped with a warning rather than failing the whole job. Before a single row is read, the [destination writer pool](#destinations-and-the-write-path) is built and its connection checked, so a bad destination config fails in seconds instead of after an hour of reading.
 
 Then the buckets execute:
 
@@ -272,7 +278,7 @@ That small struct is the unit of everything in a full load: the unit of parallel
 
 </div>
 
-Chunk boundaries are computed from cheap metadata rather than by scanning data: page counts and physical row locators, primary key ranges, or a small sample of keys, depending on what the source database exposes. Each source has its own strategy, from CTID ranges in Postgres to `splitVector` in MongoDB, and we have written a whole blog on exactly how each one works: [What makes OLake Go fast](https://olake.io/blog/what-makes-olake-fast). Boundaries are also chosen with the destination in mind, sizing each chunk to produce roughly one well-sized Parquet file rather than a spray of small ones.
+Chunk boundaries are computed from cheap metadata rather than by scanning data: page counts and physical row locators, primary key ranges, or a small sample of keys, depending on what the source database exposes. Each source has its own strategy, from CTID ranges in Postgres to `splitVector` in MongoDB, and we have written a whole blog on exactly how each one works: [What makes OLake Go fast](/blog/what-makes-olake-fast). Boundaries are also chosen with the destination in mind, sizing each chunk to produce roughly one well-sized Parquet file rather than a spray of small ones.
 
 The execution loop is compact enough to show whole:
 
@@ -302,7 +308,7 @@ utils.ConcurrentInGroupWithRetry(a.GlobalConnGroup, chunks, a.driver.MaxRetries(
 
 The ordering here is what makes full loads resumable. The complete chunk list is persisted to `state.json` before any data is read, each chunk is removed from state only after it finishes, and chunks are processed through the bounded worker pool with each one writing through its own destination writer. Kill the process at any point, restart it, and the engine reads the surviving chunk list and processes only what is left.
 
-There is one subtle failure window: a chunk's data was committed at the destination, but the process died before the state file recorded it. For Iceberg syncs, OLake Go closes this window at commit time. Every chunk writes under a stable thread ID, and each Iceberg commit records that ID in the table's own metadata, so a retried chunk is recognized and skipped instead of written twice. To see this guarantee traced end to end, check how [exactly-once delivery works during full refresh](https://olake.io/blog/exactly-once-delivery-iceberg#full-refresh).
+There is one subtle failure window: a chunk's data was committed at the destination, but the process died before the state file recorded it. For Iceberg syncs, OLake Go closes this window at commit time. Every chunk writes under a stable thread ID, and each Iceberg commit records that ID in the table's own metadata, so a retried chunk is recognized and skipped instead of written twice. To see this guarantee traced end to end, check how [exactly-once delivery works during full refresh](/blog/exactly-once-delivery-iceberg#full-refresh).
 
 This chunked full load runs first for every stream. Incremental and CDC then continue from there, reading only what has changed since. For CDC, the interesting part is what happens the moment that first load's last chunk finishes.
 
@@ -315,11 +321,11 @@ Every database exposes its change log differently, and OLake Go reads each one n
 | Source | Change log | How OLake Go reads it |
 |---|---|---|
 | **PostgreSQL** | Write-ahead log (WAL) | Logical replication slot with the `pgoutput` plugin, scoped by a publication |
-| **MySQL** | Binlog | Binlog replication protocol, tracking file and position (MariaDB included) |
+| **MySQL** | Binlog | Binlog replication protocol, tracking file and position (MariaDB included), or the GTID (global transaction identifier) set on MySQL with GTID mode on |
 | **MongoDB** | Oplog | Change streams, resumed via resume tokens |
 | **SQL Server** | CDC capture tables | Polled in LSN ranges through the native CDC functions |
 
-Each source has its own CDC prerequisites, and OLake Go validates them when the connection is set up, so a misconfiguration surfaces immediately instead of hours into a sync. The setup guide for each connector covers exactly what to enable: [PostgreSQL](https://olake.io/docs/connectors/postgres/overview), [MySQL](https://olake.io/docs/connectors/mysql/overview), [SQL Server](https://olake.io/docs/connectors/mssql), and [MongoDB](https://olake.io/docs/connectors/mongodb/cdc_setup).
+Each source has its own CDC prerequisites, and OLake Go validates them when the connection is set up, so a misconfiguration surfaces immediately instead of hours into a sync. The setup guide for each connector covers exactly what to enable: [PostgreSQL](/docs/connectors/postgres), [MySQL](/docs/connectors/mysql), [SQL Server](/docs/connectors/mssql), and [MongoDB](/docs/connectors/mongodb/cdc_setup).
 
 ### One log or many: the execution topologies
 
@@ -441,9 +447,9 @@ Take row 42, inserted mid-load:
 
 - **Backfill** reads it and writes it as a plain append, op_type `r`.
 - **CDC replay** picks up the same insert. Still inside the overlap window, so it gets tagged `i`.
-- Both hash to the same `_olake_id`. On the `i`-tagged copy, the writer doesn't append a second row, it fires an equality delete for that ID plus a fresh data file.
-- Iceberg commits both in one shot. The equality delete wipes out any existing row with that ID, wherever it came from, so the backfill's copy of row 42 is gone the moment the commit lands.
-- Query the table afterward: one row for id 42, not two. Full delete mechanics are in [Upserts: equality and positional deletes](#upserts-equality-and-positional-deletes).
+- Both hash to the same `_olake_id`. On the `i`-tagged copy, the writer doesn't append a second row. In equality mode (`eq`) it fires an equality delete for that ID plus a fresh data file, and in the positional (`pos`) and deletion vector (`dv`) modes it looks up the backfilled copy's location in an index and deletes it by position.
+- Iceberg commits both in one shot. The delete wipes out the existing row with that ID, so the backfill's copy of row 42 is gone the moment the commit lands.
+- Query the table afterward: one row for id 42, not two. Full delete mechanics are in [Upserts: equality deletes, positional deletes and deletion vectors](#upserts-equality-deletes-positional-deletes-and-deletion-vectors).
 
 <div style={{ margin: '2.5rem 0', textAlign: 'center' }}>
 
@@ -461,14 +467,14 @@ One more piece: how does a stream even know if it's still in the overlap window?
 
 - Every backfill chunk commit writes `dedup_inserts: true`, no conditions attached. Backfill still running anywhere on that stream means the window stays open.
 - The first CDC session to finish writes `dedup_inserts: false` into that same property, right next to the log position it just committed.
-- Every CDC session after that checks `dedup_inserts` before tagging anything. Once it reads `false`, row 42 lands as a plain `c` the next time, no delete needed.
+- Every CDC session after that checks `dedup_inserts` before tagging anything. Once it reads `false`, row 42 lands as a plain `c` the next time. Since v1.2.3 a `c` writes no delete in any mode, because there is no earlier version to remove. If the same row changes again in that sync, the writer deletes the earlier copy by position, so an insert and an update to the same row in one sync still land as one row.
 - Process dies mid-session, before that `false` gets written? Next run reads the ledger, still finds `true` from the backfill, and stays in dedup mode. Nothing to guess.
 
 ### Bounded sessions and careful acknowledgement
 
 An OLake Go CDC session is not a daemon. The reader notes where the log ends when the session starts, streams changes until it reaches that position (or until nothing new arrives within the configured `initial_wait_time`), and then shuts down: writers flush and commit to the destination before any position is saved. Run it every five minutes and you have near-real-time tables; run it nightly and each run drains whatever accumulated.
 
-Between sessions, the position lives in `state.json` as a bookmark, and every later run resumes from it by reading that file back at startup. What the bookmark contains depends on the source: an LSN for Postgres, binlog coordinates for MySQL (along with the generated server ID OLake Go uses to identify itself as a replica, so later runs reuse the same identity), and a resume token per stream for MongoDB, which is handed back to the change stream via `resumeAfter`.
+Between sessions, the position lives in `state.json` as a bookmark, and every later run resumes from it by reading that file back at startup. What the bookmark contains depends on the source: an LSN for Postgres, binlog coordinates for MySQL, or the GTID set once GTID mode is on (along with the generated server ID OLake Go uses to identify itself as a replica, so later runs reuse the same identity), and a resume token per stream for MongoDB, which is handed back to the change stream via `resumeAfter`.
 
 Whatever the source, every driver follows the same discipline around that bookmark:
 
@@ -505,7 +511,8 @@ sysident, _ := pglogrepl.IdentifySystem(ctx, pgConn)
 err := pglogrepl.StartReplication(ctx, socket.pgConn, socket.ReplicationSlot,
     socket.ConfirmedFlushLSN,
     pglogrepl.StartReplicationOptions{
-        PluginArgs: []string{"proto_version '1'", "publication_names 'olake_publication'"},
+        // the publication name comes from the source config
+        PluginArgs: []string{"proto_version '1'", fmt.Sprintf("publication_names '%s'", p.publication)},
     })
 
 for {
@@ -523,9 +530,9 @@ for {
 }
 ```
 
-The decoding step is where `pgoutput` messages become records. Relation messages describe each table's shape and are cached so later change messages can be decoded against them, begin and commit messages mark transaction boundaries (the session only ever stops at a completed transaction, never mid-way through one), and each insert, update, or delete is converted and pushed to its stream's writer. One practical warning surfaces here too: if a table's replica identity is not `FULL`, unchanged TOAST column values can be missing from update events, and OLake Go logs exactly that so you can fix it on the source.
+The decoding step is where `pgoutput` messages become records. Relation messages describe each table's shape and are cached so later change messages can be decoded against them, begin and commit messages mark transaction boundaries (the session only ever stops at a completed transaction, never mid-way through one), and each insert, update, or delete is converted and pushed to its stream's writer. One practical warning surfaces here too: if a table's replica identity is not `FULL`, unchanged TOAST column values can be missing from update events, and OLake Go logs exactly that so you can fix it on the source. Since v1.2.0, the [`preserve_toast_values`](/docs/connectors/postgres/#toast-columns-preserve) source option instead recovers those values from the destination, for streams using positional deletes or deletion vectors.
 
-The acknowledgement order is the load-bearing detail: the slot's LSN advances only after the destination commit succeeds, which means Postgres keeps WAL around until the lakehouse truly has the data. A crash between commit and acknowledgement is also covered: the committed position stored in the destination is compared against the local state on the next run, and if the destination is ahead, the engine replays exactly up to that position before resuming normal streaming, so the slot, the state file, and the table converge. To trace this failure by failure, with worked examples for each source family, check how [exactly-once delivery works during CDC](https://olake.io/blog/exactly-once-delivery-iceberg#cdc).
+The acknowledgement order is the load-bearing detail: the slot's LSN advances only after the destination commit succeeds, which means Postgres keeps WAL around until the lakehouse truly has the data. A crash between commit and acknowledgement is also covered: the committed position stored in the destination is compared against the local state on the next run, and if the destination is ahead, the engine replays exactly up to that position before resuming normal streaming, so the slot, the state file, and the table converge. To trace this failure by failure, with worked examples for each source family, check how [exactly-once delivery works during CDC](/blog/exactly-once-delivery-iceberg#cdc).
 
 ## Incremental sync
 
@@ -558,9 +565,9 @@ a.state.SetCursor(stream.Self(), primaryCursor, a.FormatCursorValue(maxPrimaryCu
 
 The comparison behind that maximum is type-aware, so timestamps, numbers, and ObjectIDs all order correctly rather than being compared as strings. And because every record is stamped with `_op_type` of `u`, the destination applies it as an [upsert](#destinations-and-the-write-path), replacing the previous copy of the row by its `_olake_id`, so a rerun of the same window updates rows in place instead of duplicating them. Streams configured append-only are the exception; they skip the replacement and simply append.
 
-The bookmark is protected the same way CDC positions are: it is saved to `state.json` only after the destination commit, and a copy rides inside the commit itself, so a crash between committing and saving state is recovered from the destination on the next run. To walk that failure sequence step by step, check how [exactly-once delivery works for incremental syncs](https://olake.io/blog/exactly-once-delivery-iceberg#incremental). Cursor values are also normalized before saving, timestamps to a fixed UTC format and MongoDB ObjectIDs to hex, so a bookmark written by one run always compares cleanly in the next.
+The bookmark is protected the same way CDC positions are: it is saved to `state.json` only after the destination commit, and a copy rides inside the commit itself, so a crash between committing and saving state is recovered from the destination on the next run. To walk that failure sequence step by step, check how [exactly-once delivery works for incremental syncs](/blog/exactly-once-delivery-iceberg#incremental). Cursor values are also normalized before saving, timestamps to a fixed UTC format and MongoDB ObjectIDs to hex, so a bookmark written by one run always compares cleanly in the next.
 
-#### Example: incremental on Postgres
+### Example: incremental on Postgres
 
 For a Postgres table with `updated_at` as the primary cursor, the two phases boil down to two shapes of query:
 
@@ -653,7 +660,7 @@ A Postgres state file with one stream mid-load looks like this:
 ```json
 {
   "type": "GLOBAL",
-  "version": 6,
+  "version": 9,
   "global": {
     "state": { "lsn": "0/1A2B3C4D" },
     "streams": ["public.orders", "public.users"]
@@ -674,9 +681,9 @@ A Postgres state file with one stream mid-load looks like this:
 }
 ```
 
-Reading it top to bottom: this is a global-state source at state format version 6, the replication log has been consumed and acknowledged up to LSN `0/1A2B3C4D`, two streams are attached to that position, and `public.orders` still has two CTID chunks left to load. Streams whose state holds nothing are not serialized at all, and full refresh streams never store state in the first place, since their contract is to re-read everything anyway.
+Reading it top to bottom: this is a global-state source at state format version 9, the replication log has been consumed and acknowledged up to LSN `0/1A2B3C4D`, two streams are attached to that position, and `public.orders` still has two CTID chunks left to load. Streams whose state holds nothing are not serialized at all, and full refresh streams never store state in the first place, since their contract is to re-read everything anyway.
 
-The `version` field is there for backward compatibility. Parsing behaviors change over time, timestamp strictness, timezone handling for MySQL, integer width mappings, and each state file pins the version it was created with, so an old pipeline keeps the exact semantics it started with instead of silently changing behavior after an upgrade. New state files are stamped with the latest version, currently 6.
+The `version` field is there for backward compatibility. Parsing behaviors change over time, timestamp strictness, timezone handling for MySQL, integer width mappings, and each state file pins the version it was created with, so an old pipeline keeps the exact semantics it started with instead of silently changing behavior after an upgrade. New state files are stamped with the latest version, currently 9.
 
 When you do want to start over, `clear-destination` is the reset path: for the selected streams it drops the destination tables, clears their stream state, and detaches them from the global state, so the next sync treats them as brand new while every other stream keeps its position.
 
@@ -739,7 +746,7 @@ case RestCatalog:
 }
 ```
 
-That is what buys compatibility with Glue, Hive, JDBC, and REST catalogs (Nessie, Polaris, Lakekeeper, Unity, and S3 Tables ride the REST implementation) without reimplementing four catalog integrations and Iceberg's commit protocol in Go.
+That is what buys compatibility with Glue, Hive, JDBC, and REST catalogs (Polaris, Lakekeeper, Snowflake Horizon, Unity, BigLake, S3 Tables, and Nessie ride the REST implementation) without reimplementing four catalog integrations and Iceberg's commit protocol in Go.
 
 The data path is the part OLake Go took back. Originally every record traveled over gRPC and the JVM wrote the Parquet files; today one config flag decides which writer handles the bytes:
 
@@ -747,10 +754,10 @@ The data path is the part OLake Go took back. Originally every record traveled o
 // destination/iceberg/iceberg.go: "arrow_writes" in destination.json
 if i.config.UseArrowWrites {
     i.writer, err = arrowwriter.New(ctx, i.options, i.partitionInfo, i.schema,
-        i.stream, i.server, isUpsertMode(i.stream, i.options.Backfill))
+        i.stream, i.server, upsertMode, indexThread)
     ...
 } else {
-    i.writer = legacywriter.New(i.options, i.schema, i.stream, i.server)
+    i.writer = legacywriter.New(i.options, i.schema, i.stream, i.server, upsertMode, indexThread)
 }
 ```
 
@@ -788,39 +795,47 @@ if sizeSoFar < targetSize {
 }
 ```
 
-Data files target 512 MB and delete files 64 MB. Writers are also partition-aware: each record's partition values are computed from the stream's `partition_regex` (with Iceberg transforms like `day` or `identity`), and every partition key gets its own rolling writer, so files land already organized the way the table is partitioned. Finished files are shipped to the JVM as raw bytes over gRPC, and the JVM places them in object storage under paths it allocated. To see how this pipeline was designed, check the [Arrow writer architecture](https://olake.io/blog/olake-arrow-based-iceberg-ingestion#olake-gos-new-arrow-writer-architecture) post.
+Data files target 512 MB and delete files 64 MB. Writers are also partition-aware: each record's partition values are computed from the stream's `partition_regex` (with Iceberg transforms like `day` or `identity`), and every partition key gets its own rolling writer, so files land already organized the way the table is partitioned. Finished files are shipped to the JVM as raw bytes over gRPC, and the JVM places them in object storage under paths it allocated. To see how this pipeline was designed, check the [Arrow writer architecture](/blog/olake-arrow-based-iceberg-ingestion#olake-gos-new-arrow-writer-architecture) post.
 
-### Upserts: equality and positional deletes
+### Upserts: equality deletes, positional deletes and deletion vectors
 
 Iceberg has no update statement; a row is replaced by writing a delete for its old version and inserting the new one. OLake Go decides per writer whether that machinery is even needed:
 
 ```go
 // destination/iceberg/iceberg.go
 func isUpsertMode(stream types.StreamInterface, backfill bool) bool {
-    return utils.Ternary(stream.Self().StreamMetadata.AppendMode, false, !backfill).(bool)
+    return utils.Ternary(stream.AppendModeEnabled(), false, !backfill).(bool)
 }
 ```
 
-Backfill writers append, because a fresh load has nothing to replace, and append-only streams always append. Everything else, CDC updates and deletes, incremental rows, overlap-window inserts, runs in upsert mode, where the writer produces two kinds of delete files alongside the data:
+Backfill writers append, because a fresh load has nothing to replace, and append-only streams always append. Everything else, CDC updates and deletes, incremental rows, overlap-window inserts, runs in upsert mode.
+
+Each stream's `update_type` then picks the delete format: `eq` for equality deletes, `pos` for positional deletes (since v0.10.0), or `dv` for deletion vectors (since v0.11.0). In `eq` mode the writer produces two kinds of delete files alongside the data:
 
 ```go
 // destination/iceberg/arrow-writer/writer.go (trimmed)
-if w.upsertMode && (recordOpType == "d" || recordOpType == "u" || recordOpType == "i") {
-    if _, exists := writer.olakeIDPosition[recordOlakeID]; !exists {
-        // first sighting: equality delete removes whatever earlier syncs wrote
-        writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
-        writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
-    } else {
+if w.indexThread != nil {
+    // pos and dv modes: look the previous version up in the table index
+    w.indexRecord(writer, recordOlakeID, recordOpType, rec.OlakeColumns, filePosition)
+} else if w.upsertMode && recordOpType != "r" {
+    if prev, seen := writer.olakeIDPosition[recordOlakeID]; seen {
         // seen again in this thread: positionally delete the previous version,
         // keep only the latest occurrence
-        prev := writer.olakeIDPosition[recordOlakeID]
         writer.positionalDeletes = append(writer.positionalDeletes, prev)
-        writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
+    } else if recordOpType != "c" {
+        // first sighting: equality delete removes whatever earlier syncs wrote
+        // ("c" has no earlier version, so it gets none, since v1.2.3)
+        writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
     }
+    writer.olakeIDPosition[recordOlakeID] = PositionalDelete{...}
 }
 ```
 
 The two delete types split the work cleanly. An **equality delete** on `_olake_id` erases the row's previous version wherever an earlier sync put it. A **positional delete** handles repetition inside the current sync: when the same row changes many times in one CDC window, each occurrence positionally deletes the one before it, so only the final version survives, instead of a thousand versions of a hot row being left for query engines to reconcile.
+
+The `pos` and `dv` modes write no equality deletes at all. They keep a durable index from each `_olake_id` to the file and position of its live row, so an update or delete looks up the previous version and deletes it by position. Under `dv`, those positions go to the JVM, which encodes them as Iceberg v3 deletion vectors, one Puffin bitmap per data file, instead of a positional delete file.
+
+Since v0.11.0, discover offers only the formats that the job's target query engines can read, and since v1.1.2 it also drops formats the destination catalog cannot hold. The first available one in the order `eq`, `pos`, `dv` is the default. The matrix lives in `types/query_engine.go` and `types/iceberg_catalog.go`, and the [compatibility page](/docs/understanding/compatibility-engines/#delete-format-support-by-query-engine) lists it per engine.
 
 ### The commit
 
@@ -926,7 +941,7 @@ if prevMetadataState != nil {
 
 Change streams recover against the recorded position instead of a chunk id: if the table is ahead of the local state, the run replays the log up to exactly the table's position before resuming, so nothing is reapplied and nothing is skipped. That inversion, treating the committed table as the source of truth rather than the process's own memory, is what lets a stateless binary promise exactly-once.
 
-The full guarantee, walked through failure by failure with a worked example for full refresh, CDC, and incremental, is its own deep dive: [How OLake Go guarantees exactly-once delivery to Apache Iceberg](https://olake.io/blog/exactly-once-delivery-iceberg).
+The full guarantee, walked through failure by failure with a worked example for full refresh, CDC, and incremental, is its own deep dive: [How OLake Go guarantees exactly-once delivery to Apache Iceberg](/blog/exactly-once-delivery-iceberg).
 
 ## Schema and type handling
 
@@ -934,7 +949,7 @@ A replication engine has to be opinionated about types, because the source and t
 
 ### One type system in the middle
 
-Source values are first classified into a small set of OLake Go types, `Int32`, `Int64`, `Float64`, `String`, `Bool`, `Timestamp` at several precisions, `Object`, `Array`. Relational drivers derive these from the catalog's column types; schemaless sources derive them from the values themselves:
+Source values are first classified into a small set of OLake Go types, `Int32`, `Int64`, `Float64`, `String`, `Bool`, `Timestamp` at several precisions, `Object`, `Array`, `Binary`, and `Decimal` (native `decimal(p,s)` since v1.2.0). Relational drivers derive these from the catalog's column types; schemaless sources derive them from the values themselves:
 
 ```go
 // utils/typeutils/datatype.go
@@ -960,15 +975,19 @@ flowchart BT
     TimestampMicro --> TimestampNano["TimestampNano (9)"]
     Float64 --> String["String (5)"]
     TimestampNano --> String
+    String --> Binary["Binary (10)"]
+    FixedBinary["FixedBinary (11)"] --> Binary
 ```
 
 </div>
 
-Two integer widths meet at the wider integer (`Int32` + `Int64` → `Int64`), an integer and a float meet at float (`Int64` + `Float32` → `Float64`), and types on different branches meet at `String`, which sits at the root and can hold anything (`Float64` + `Timestamp` → `String`). The same rule governs discovery and, later, what happens when live data disagrees with the table it is being written to.
+Two integer widths meet at the wider integer (`Int32` + `Int64` → `Int64`), an integer and a float meet at float (`Int64` + `Float32` → `Float64`), and types on different branches meet at `String` (`Float64` + `Timestamp` → `String`). The root is `Binary`, because any value can be carried as raw bytes, and `FixedBinary` widens only to `Binary`, never to text. Two decimals merge into a decimal wide enough for both, and a decimal meeting another number merges at `Float64`.
+
+The same rule governs discovery and, later, what happens when live data disagrees with the table it is being written to.
 
 ### Normalization: columns, or one JSON blob
 
-Whether that type system is even applied to a stream is a per-stream choice called **normalization**, set in `streams.json`.
+Whether that type system is even applied to a stream is a per-stream choice called **normalization**, set in `selected_streams.json`.
 
 With normalization **off**, OLake Go does not inspect the record's shape at all. It serializes the entire source record to a single JSON string and stores it in one `data` column, alongside the `_olake_*` metadata columns:
 
@@ -1023,7 +1042,7 @@ var promotionTransitions = map[string]map[string]bool{
 }
 ```
 
-If a field needs promoting (`int` to `long`, `float` to `double`) or a genuinely new column appears, the table is evolved before the batch is written. Because many writer threads can hit this at once, evolution runs under a per-stream lock, so exactly one thread alters the table while the others wait and then continue against the updated schema:
+If a field needs promoting (`int` to `long`, `float` to `double`, or `decimal(P,S)` to `decimal(P',S)` with P' > P, which `isPromotionRequired` checks next to this table) or a genuinely new column appears, the table is evolved before the batch is written. Because many writer threads can hit this at once, evolution runs under a per-stream lock, so exactly one thread alters the table while the others wait and then continue against the updated schema:
 
 ```go
 // destination/writers.go (trimmed)
@@ -1037,7 +1056,7 @@ if evolution {
 }
 ```
 
-Conflicting types that are not clean promotions, an `int` column that starts receiving strings, converge to their common ancestor exactly as they did in discovery: the column widens to `String` rather than the sync breaking. The reasoning behind evolving in place, and the full set of promotions Iceberg permits, are covered in the [schema evolution docs](https://olake.io/docs/features/schema).
+Inside one batch, values of different types in a new column still merge to their common ancestor, exactly as they did in discovery. Against an existing column, though, a change that is not a clean promotion, such as an `int` column that starts receiving strings, fails the sync with a schema validation error instead of rewriting the column. The reasoning behind evolving in place, and the full set of promotions Iceberg permits, are covered in the [schema evolution docs](/docs/features/schema).
 
 ## Wrapping up
 
@@ -1051,10 +1070,10 @@ And the **destination itself is the source of truth**. State on disk is an optim
 
 And it does all of it as a single process, with no cluster to babysit between the database and the table. If this is the kind of system you like taking apart, the code is the best next read: start at the sync command and follow a record from a chunk all the way to the commit.
 
-- Get started: [OLake Go quickstart](https://olake.io/docs/getting-started/quickstart)
-- The code: [github.com/datazip-inc/olake](https://github.com/datazip-inc/olake)
-- Contribute guide to OLake Go: [contributing guide](https://olake.io/docs/community/contributing)
-- Ask us anything: [OLake Go Slack community](https://olake.io/slack)
+- Get started: [OLake Go quickstart](/docs/getting-started/quickstart)
+- The code: [github.com/datazip-inc/olake-go](https://github.com/datazip-inc/olake-go)
+- Contribute guide to OLake Go: [contributing guide](/docs/community/contributing)
+- Ask us anything: [OLake Go Slack community](https://olake.io/slack/)
 
 ## FAQ
 
@@ -1072,7 +1091,7 @@ The Go process builds the Parquet files itself, but the Iceberg catalog integrat
 
 ### Q4. How is exactly-once guaranteed without an external coordinator?
 
-Every Iceberg commit writes the data files and a table property named `olake_2pc`, recording what was committed, in one atomic transaction. The table itself is the ledger: on the next run OLake Go reads `olake_2pc` and skips anything already committed. The [exactly-once delivery deep dive](https://olake.io/blog/exactly-once-delivery-iceberg) walks through it failure by failure.
+Every Iceberg commit writes the data files and a table property named `olake_2pc`, recording what was committed, in one atomic transaction. The table itself is the ledger: on the next run OLake Go reads `olake_2pc` and skips anything already committed. The [exactly-once delivery deep dive](/blog/exactly-once-delivery-iceberg) walks through it failure by failure.
 
 ### Q5. If a column is added to a source table mid-sync, do I need to re-run discover?
 

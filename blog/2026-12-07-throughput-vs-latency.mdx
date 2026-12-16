@@ -1,0 +1,179 @@
+---
+slug: throughput-vs-latency
+title: "Throughput vs Latency: Key Differences, Examples & Use Cases"
+description: "Understand throughput vs latency, how they affect system performance, their key differences, real-world examples, and ways to optimize both in distributed systems."
+date: 2026-12-07
+authors: [anshika]
+tags: [performance, data-engineering, kafka, cdc, iceberg, olake]
+image: /img/blog/cover/throughput-vs-latency-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Throughput vs Latency: Key Differences, Examples & Use Cases cover](/img/blog/cover/throughput-vs-latency-cover.webp)
+
+Every system that moves data gets judged on two questions: how fast does a single request finish, and how much work can the system get through in a given window of time? The first question is about latency and the second is about throughput, and while the two are related, improving one does not automatically improve the other. In many cases, pushing one harder makes the other worse.
+
+This guide explains what throughput and latency mean, how they differ, how they interact under load, and how to measure and tune both in distributed systems and databases.
+
+## What Is Throughput?
+
+Throughput is the amount of work a system completes per unit of time. It describes capacity, so it answers the question of how much the system can handle rather than how quickly any single item gets handled.
+
+The unit depends on what the system does:
+
+- **Requests per second (RPS)** for web servers and APIs
+- **Transactions per second (TPS) or queries per second (QPS)** for databases
+- **Messages or events per second** for brokers such as Apache Kafka
+- **Rows or megabytes per second** for data pipelines and replication tools
+- **Bits per second** for network links
+
+A useful distinction is the one between bandwidth and throughput. Bandwidth is the theoretical maximum a link or component can carry, while throughput is what actually gets delivered once protocol overhead, retries, contention, and slow consumers take their share. A 1 Gbps network link rarely moves a full gigabit of application data per second, and a database rated for a certain TPS on a benchmark will deliver less once real queries, locks, and indexes are involved.
+
+Throughput matters most for workloads where volume is the goal: nightly batch jobs, bulk data loads, log ingestion, video streaming, and analytics scans over billions of rows. In those cases, nobody watches an individual record, but everyone notices when the job that should finish by 6 a.m. is still running at noon.
+
+## What Is Latency?
+
+Latency is the time it takes for a single unit of work to complete, measured from the moment a request is sent to the moment its result arrives. Throughput looks at the system as a whole, whereas latency looks at the experience of one request, which is why it is usually reported in milliseconds or microseconds.
+
+No request spends all of its time doing useful work. Most of the clock goes to waiting: on the network, in a queue behind other requests, or on a disk or a remote service.
+
+![Latency is the sum of every wait a request passes through: network, queue, processing, storage I/O, and the network again](/img/blog/2026/7/throughput-vs-latency-request-anatomy.webp)
+
+Each of these stages contributes its own delay:
+
+- **Network latency** is the time for data to travel between client and server, bounded by physical distance and the number of hops in between.
+- **Queueing delay** is the time a request sits waiting because every worker, thread, or connection is busy. This is the component that grows fastest under load.
+- **Processing time** is the CPU time spent parsing, computing, serializing, and running business logic.
+- **I/O latency** covers reads and writes to disk, object storage, or downstream services.
+
+Latency is also distinct from response time in some definitions, where latency refers only to time in transit and response time includes processing. In practice, most engineering teams use latency to mean end-to-end time as the user experiences it, and that is the meaning used throughout this article.
+
+Latency matters most where someone or something is waiting on the answer: checkout pages, search boxes, trading systems, multiplayer games, fraud checks, and any API that sits in the request path of another service.
+
+## Throughput vs Latency: Key Differences
+
+The simplest way to separate the two is that latency measures time per task, while throughput measures tasks per unit of time. A highway makes the difference easy to picture.
+
+![Highway analogy: adding a second lane doubles throughput while the trip time for one car, the latency, stays the same](/img/blog/2026/7/throughput-vs-latency-highway-analogy.webp)
+
+Adding lanes lets more cars through every hour, yet a single car still needs the same amount of time to cover the distance. Raising the speed limit, on the other hand, shortens every trip and also lets more cars through, which is why some optimizations help both metrics while others help only one.
+
+| Aspect | Throughput | Latency |
+| --- | --- | --- |
+| Definition | Work completed per unit of time | Time to complete one unit of work |
+| Question it answers | How much can the system handle? | How fast does one request finish? |
+| Common units | RPS, TPS, MB/s, events/s | Milliseconds, microseconds |
+| Better when | Higher | Lower |
+| Viewpoint | System or operator | Individual user or caller |
+| Reported as | Average or peak rate | Percentiles (p50, p95, p99) |
+| Typical levers | Parallelism, batching, more nodes | Caching, locality, fewer hops, less queueing |
+| Workloads that prioritize it | Batch ETL, bulk loads, log ingestion, analytics | APIs, checkout, search, trading, gaming |
+| Failure symptom | Backlogs grow and jobs miss deadlines | Pages feel slow and timeouts fire |
+
+## How Throughput and Latency Work Together
+
+Throughput and latency are tied together by Little's Law, a result from queueing theory that holds for any stable system:
+
+**L = λ × W** (average requests in the system = throughput × latency)
+
+Here L is the average number of requests in the system at once (concurrency), λ is the arrival rate (throughput), and W is the average time each request spends in the system (latency). Rearranged, throughput equals concurrency divided by latency. A service that handles 50 requests concurrently with an average latency of 100 ms therefore sustains 500 requests per second, and cutting latency to 50 ms at the same concurrency doubles that to 1,000.
+
+The relationship is not linear under load, though. As a system approaches its capacity, requests start arriving faster than workers free up, queues form, and queueing delay begins to dominate the total latency.
+
+![Latency stays flat until about 70% load, then climbs steeply: 20 ms at 50% load and 100 ms at 90% load in a single-server queue model](/img/blog/2026/7/throughput-vs-latency-latency-vs-load.webp)
+
+The curve above comes from the simplest queueing model, where latency equals service time divided by one minus utilization. At 50% load a request takes 20 ms, only double the raw 10 ms of work, but at 90% load the same request takes 100 ms, and at 95% it takes 200 ms. Real systems differ in the exact shape, yet the knee shows up almost everywhere, which is why capacity planners keep steady-state utilization well below 100%.
+
+This curve also explains the most common tradeoff between the two metrics. Techniques that raise throughput, such as batching and deeper queues, usually do so by making individual requests wait, while techniques that lower latency, such as small batches and spare capacity, leave some throughput unused. Choosing a point on the curve is a decision about which metric the workload values more.
+
+## How to Measure Throughput and Latency
+
+Measuring throughput is mostly a matter of counting completed operations over a fixed window and dividing by the window length. The details that matter are what counts as completed (acknowledged writes, not attempted ones) and whether the number reflects sustained rate or a short peak, since a system that handles 10,000 requests per second for five seconds may not hold 2,000 per second for an hour.
+
+Measuring latency takes more care because averages hide the requests that hurt. A service whose mean latency is 40 ms can still send one request in a hundred past a full second, and at high volume that one percent adds up to thousands of frustrated users. Percentiles describe the distribution more honestly:
+
+- **p50 (median):** half of all requests finish faster than this value, which reflects the typical experience.
+- **p95 and p99:** 95% or 99% of requests finish faster, which captures the slow tail that users notice and that most SLOs target.
+- **p99.9 and max:** the extreme tail, which matters most when one user action fans out to many backend calls and has to wait for the slowest one.
+
+A few practices keep these numbers trustworthy:
+
+1. **Measure where the user is.** Server-side timers miss network time and client-side queueing, so pair them with measurements taken at the client or the load balancer.
+2. **Load test with an open model.** Tools that wait for one response before sending the next request slow down along with the system and hide queueing, a problem known as coordinated omission. Generators that send at a fixed arrival rate avoid it.
+3. **Plot latency against throughput.** A single latency figure means little without the load it was measured at, so step the request rate up and record percentiles at each level to find the knee.
+4. **Keep histograms, not averages.** Percentiles cannot be averaged across hosts, so store histograms and compute percentiles from the merged data.
+
+| Layer | Throughput metric | Latency metric | Common tools |
+| --- | --- | --- | --- |
+| Network | Bits per second | Round-trip time | iperf3, ping, traceroute |
+| Web service or API | Requests per second | p50, p95, p99 response time | k6, wrk2, Gatling, JMeter |
+| Database | Queries or transactions per second | Query execution time | pgbench, sysbench, YCSB, EXPLAIN ANALYZE |
+| Streaming and pipelines | Events or rows per second | End-to-end lag | Kafka consumer lag, pipeline metrics |
+| Production monitoring | Rate over time | Percentiles over time | Prometheus, Grafana, OpenTelemetry |
+
+## Factors That Affect Throughput and Latency
+
+Most performance problems trace back to a short list of causes, and many of them push the two metrics in opposite directions.
+
+| Factor | Effect on throughput | Effect on latency | How to address it |
+| --- | --- | --- | --- |
+| Batch size | Larger batches raise it by spreading fixed costs | Larger batches raise it because items wait for the batch to fill | Cap batches by size and by time, whichever comes first |
+| Concurrency and parallelism | Raises it until a shared resource saturates | Neutral at first, then rises with contention | Size thread and connection pools to the bottleneck resource |
+| Queue depth | Deeper queues keep workers busy | Deeper queues add waiting time | Bound queues and apply backpressure |
+| Network distance | Little effect on bandwidth-bound work | Adds round-trip time to every call | Co-locate services and data, cache at the edge |
+| Serialization format | Compact formats move more records per second | Faster encoding shortens each call | Use binary formats such as Protobuf or Avro on hot paths |
+| Locks and contention | Serialized sections cap the maximum rate | Requests wait for the lock holder | Shorten critical sections, partition hot keys |
+| Hardware limits | CPU, disk, and network ceilings set the maximum | Slow disks and busy CPUs add per-request time | Profile first, then scale the resource that saturates |
+| Garbage collection and noisy neighbors | Small effect on average rate | Pauses show up as tail latency spikes | Tune the runtime, isolate workloads |
+
+Batching deserves special attention because it is the most common lever in data systems. Sending 1,000 rows in one call instead of 1,000 separate calls removes 999 round trips and a lot of per-request overhead, which can multiply throughput many times over. The cost is that the first row in the batch waits for the last one to arrive, so pipelines that care about freshness pair a size limit with a short flush interval.
+
+## Throughput vs Latency in Distributed Systems
+
+Distributed systems scale throughput by adding machines, but every machine added to the path of a request also adds network hops, coordination, and another chance of a slow response. As a result, horizontal scaling tends to raise throughput close to linearly while leaving latency flat or making it slightly worse.
+
+Replication shows the tradeoff clearly. A write that must be confirmed by several replicas before the client gets an acknowledgment is safer, but it can only finish as fast as the slowest replica responds.
+
+![Synchronous replication waits for every replica before acknowledging a write, while asynchronous replication acknowledges as soon as the leader writes](/img/blog/2026/7/throughput-vs-latency-sync-vs-async-replication.webp)
+
+Several other patterns shape how distributed systems balance the two metrics:
+
+- **Partitioning and sharding** split data across nodes so that each node handles a slice of the traffic. Throughput grows with the number of partitions, while latency for a single-key request stays roughly constant. Queries that touch every partition, however, wait for the slowest shard.
+- **Fan-out and tail latency** compound as systems grow. When one user request calls 50 backend services in parallel, the response is only as fast as the slowest of the 50, so a 1-in-100 slow call on each service turns into a slow page for a large share of users. Hedged requests, which send a duplicate to a second replica after a short delay, are a common defense.
+- **Consensus protocols** such as Raft and Paxos need a majority of nodes to agree before committing, which adds at least one round trip to every write. Spreading those nodes across regions improves resilience at the cost of cross-region latency on each commit.
+- **Message brokers** such as Apache Kafka let producers batch records and wait briefly before sending, through settings like `batch.size` and `linger.ms`. Larger values raise throughput and lower per-record overhead, while smaller values cut the delay before a consumer sees each event.
+- **Caching** is one of the few techniques that helps both metrics at once, since a cache hit returns faster and also removes load from the backing store, freeing capacity for other requests.
+
+## Throughput vs Latency in Databases
+
+Databases make the tradeoff explicit because different workloads want opposite things from the same storage engine. Transactional systems serve many small requests where every millisecond counts, while analytical systems serve fewer, much larger queries where the total volume processed matters more than the time of any single row.
+
+![Database workloads on a spectrum: OLTP optimizes for latency, OLAP for throughput, and replication and CDC balance both](/img/blog/2026/7/throughput-vs-latency-database-workloads.webp)
+
+A few mechanisms decide where a database lands on that spectrum:
+
+- **Indexes** cut read latency by turning full scans into lookups, but every index adds work to each write, which lowers write throughput on insert-heavy tables.
+- **The write path** usually appends to a write-ahead log and flushes it to disk before acknowledging a commit. Group commit, used by engines such as PostgreSQL and MySQL InnoDB, flushes several transactions together, trading a small amount of commit latency for far more transactions per second.
+- **Connection pooling** keeps a bounded set of connections open so that requests do not pay connection setup time, and it also stops a traffic spike from overwhelming the database with more concurrent work than it can schedule.
+- **Read replicas** add read throughput by spreading queries across copies, though asynchronous replicas can serve slightly stale data because of replication lag.
+- **Row vs columnar storage** separates the two worlds. Row stores fetch a whole record quickly for transactional lookups, while columnar formats such as Parquet read only the columns a query needs and compress well, which gives analytical scans much higher throughput.
+
+Data replication sits between these two worlds. Change data capture (CDC) pipelines read the change log of an operational database and apply those changes to an analytical store, and the batch or commit interval decides the balance. Committing every few seconds keeps the destination fresh, but it produces many small files that slow down later queries, whereas committing larger batches less often improves write throughput and file layout at the cost of freshness. [OLake Go](/docs/) replicates data from databases such as PostgreSQL, MySQL, and MongoDB into Apache Iceberg tables, and [OLake Fusion](/docs/fusion/getting-started/overview) runs compaction to merge small files, so teams can sync frequently for lower lag without leaving query performance to degrade over time.
+
+## Conclusion
+
+Throughput tells you how much work a system can finish in a given time, and latency tells you how long any single piece of that work takes. The two are linked through concurrency by Little's Law, and they pull against each other as load grows, since queueing delay climbs sharply once utilization passes roughly 70 to 80% of capacity.
+
+The practical takeaways come down to a few habits:
+
+- Decide which metric the workload values first. User-facing APIs and transactional databases should protect tail latency, while batch jobs, bulk loads, and analytics should maximize throughput.
+- Measure latency as percentiles at a known load, not as a single average.
+- Use batching, parallelism, and partitioning to raise throughput, and keep batch sizes and flush intervals bounded so latency stays within target.
+- Leave headroom below capacity, because the last 20% of utilization is where latency gets expensive.
+- Reach for caching and data locality when both metrics need to improve together.
+
+Most real systems sit somewhere in the middle, and the right balance is the one that meets the latency target while moving the most work through the system.
+
+<BlogCTA />

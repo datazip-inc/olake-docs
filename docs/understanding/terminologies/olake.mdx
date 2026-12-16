@@ -1,6 +1,6 @@
 ---
-title: OLake Terminologies
-description: Streams Properties Description
+title: Stream Level Properties 
+description: "OLake Go stream level settings: normalization, sync modes, data filter, schema, partitioning, upsert versus append, and bulk configure."
 sidebar_position: 2
 ---
 
@@ -8,52 +8,37 @@ sidebar_position: 2
 
 A Stream in OLake Go represents a unit of data (such as a table or collection) discovered from a source. This panel lets you choose which streams to sync, how the data is synced (i.e. you can choose from different sync modes), what schemas they use, and also allows the user to do partitioning on data before loading it into the destination.
 
+Stream settings live in `selected_streams.json` when you use the OLake Go CLI. See [Streams configuration](/docs/install/docker-cli/#streams-config) for the full field list.
+
 ### Streams Properties
 
 ### 1. Normalization
 
 Normalization in OLake Go is the transformation step that does Level-1 flattening of data in nested JSON format, mapping fields to proper columns, thus making data ready to be written into Iceberg/Parquet format tables. 
-- Detects schema evolution (adds, drops, type promotions) and writes according to Iceberg v2 spec.
+- Detects schema evolution (adds, drops, type promotions) and writes according to the Iceberg v2 or v3 spec (v3 when deletion vectors are used).
 - Flattens nested structures so records become query-friendly.
 - Focuses on mapping source types to Iceberg/Parquet types.
 
 
 *For input as given below,*
 ::::note
-Normalization must be enabled at the schema configuration step per table or stream within the job.
+Normalization is a per-stream switch on the stream's **Config** tab in the job's **Streams** step. It is on by default for relational sources such as Postgres, MySQL, Oracle and MSSQL, and off by default for MongoDB, Kafka and S3.
 ::::
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/normalization.webp" 
-       alt="Olake Partition"
-       style={{ width: "100%", maxWidth: "700px" }} 
-       loading="lazy" decoding="async"
-       />
-</div> 
+
+<Figure src='/img/docs/terminologies/normalization.webp' alt='Olake Partition' width='700px' />
 
 \
 **Queried using AWS Athena** \
 *Initial state: Sync done, when normalization is off. Focus on the data column.*
 
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/norm-off.gif" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "850px" }}
-       loading="lazy" decoding="async"
-        />
-</div>
+<Figure src='/img/docs/terminologies/normalization-off.webp' alt='Query results with normalization off: the data column holds the raw JSON' width='850px' />
 
 *After state: Sync done, when normalization is on.*
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/norm-on.gif" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "850px"}} 
-       loading="lazy" decoding="async"
-       />
-</div>
+<Figure src='/img/docs/terminologies/normalization-on.webp' alt='Query results with normalization on: fields are separate columns' width='850px' />
 
 **Advantages:**
 - Normalized streams can be queried with standard SQL—no unusual parsing or UDFs needed.
-- Schema evolution (adds/drops/type promotions) is detected and written per Iceberg v2 spec, so downstream tables continue to operate without pipeline breaks as source schemas evolve.
+- Schema evolution (adds/drops/type promotions) is detected and written per the Iceberg v2 or v3 spec, so downstream tables continue to operate without pipeline breaks as source schemas evolve.
 - With transformation and normalization integrated into the pipeline (before the write) mean no extra post-processing jobs, so no extra Spark/DBT/Glue jobs later to "fix" the shape is required.
 
 ---
@@ -64,31 +49,44 @@ Sync modes in OLake Go define the strategy used to replicate data from a source 
 
 OLake Go supports 4 distinct sync modes:
 
+| Name in OLake UI | `sync_mode` in `selected_streams.json` |
+|---|---|
+| Full Refresh | `full_refresh` |
+| Full Refresh + CDC | `cdc` |
+| Full Refresh + Incremental | `incremental` |
+| CDC Only | `strict_cdc` |
+
 1. **Full Refresh:**  
-    Entire table is re-copied from source to destination in parallel chunks. Useful as a main sync mode or for initial loads.
+    Entire table is re-copied from source to destination in parallel chunk every time the sync is run. Useful as a main sync mode or for initial loads.
 
 2. **Full Refresh + CDC (Change Data Capture):**  
     Real-time replication that first does a full-refresh, then streams changes (inserts, updates, deletes) in real-time.
 
 3. **Full Refresh + Incremental:**  
-    A delta-sync strategy that only processes new or changed records since the last sync. Requires primary (mandatory) and secondary cursor (optional) fields for change detection. Similar to CDC sync, an initial full-refresh takes place in this as well.
-    :::info
-    Cursor fields are columns in the source table used to track the last synced records. \
-    OLake Go allows setting up to two cursor fields: 
-    - **Primary Cursor:** This is the mandatory cursor field through which the changes in the records are captured and compared.
-    - **Secondary Cursor:** In case primary cursor's value is null, then the value of secondary cursor is considered if provided.
+    Syncs the records by comparing a cursor field value. Starts with a full-refresh, then in subsequent syncs reads only rows where the cursor field value is greater than the last synced cursor field value. For example, if the last synced cursor field value was `id = 7`, the next sync reads only records with `id > 7`.
+
+    :::info[How Cursor Fields Work]
+    A cursor field is a column used to track which records have been synced. OLake Go remembers the maximum cursor value from the previous sync and only fetches records with higher values in the next sync.
+    
+    **Important:** The choice of cursor field determines what changes are tracked:
+    - **Using auto-increment columns (like `id` or `primary key`) :** Only **new rows** are synced. Updates or deletes to existing rows (like changing `id = 7`) are **not tracked** because their `id` value doesn't change.
+    - **Using `updated_at` or timestamp columns:** Both **new rows and updates** to existing rows are synced because the `updated_at` value changes when a row is modified, making it behave similar to CDC. Deletes are still not tracked.
+
+    **Cursor Field Configuration:**
+    - **Cursor field (required):** The main column used to track sync progress (e.g., `id`, `created_at`, or `updated_at`).
+    - **Fallback Cursor (optional):** Added with **Add Fallback Cursor** next to **Cursor field**; used when the cursor field value is null.
+
+    **Decimal cursor fields:** a decimal cursor value is saved in state as exact text, such as `"12345678901234.5678"`, not as a JSON number.
     :::
 
 4. **CDC Only:**  
     A CDC variant that skips full-refresh entirely, focusing on processing only the new changes after CDC begins.
 
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/sync-modes.webp" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "700px" }}
-       loading="lazy" decoding="async"
-        />
-</div>
+:::note
+Changing the sync mode triggers **Clear Destination**.
+:::
+
+<Figure src='/img/docs/terminologies/sync-modes.webp' alt='Olake Partition output' width='700px' />
 
 ---
 
@@ -100,39 +98,30 @@ The data filter feature allows selective ingestion from source systems by applyi
 - Supports combining up to two conditions with logical operators (AND/OR).
 - Operators: `>`, `<`, `=`, `!=`, `>=`, `<=`
 - Values can be `numbers`, `quoted strings/timestamps/ids (eg.created_at > 2025-08-21 17:38:35.017)`, or `null`.
+- A filter on a decimal column compares exact values. Write a value with more than 15 significant digits as a string, such as `"value": "12345678901234.5678"`, because a JSON number is read as a double first.
 
 :::note
-Data filter is supported **only when Normalisation is enabled** for the job.
+Data filter is supported **only when Normalisation is enabled** for the job. OLake UI does not block a filter on a stream with Normalization off, but OLake Go ignores that filter at sync.
 :::
 
-:::info CDC/Incremental Filter Behavior
+:::info[CDC/Incremental Filter Behavior]
   - From **OLake Go connector v0.6.0** and **OLake UI v0.4.1** onward, data filter is now available for **CDC and Incremental sync** as well, and the filter configured during **Full Refresh** will be applied during subsequent **CDC and Incremental** syncs.
   - Data filtering for CDC and Incremental is available **only for jobs created on OLake Go connector v0.6.0 or later**. For jobs created on earlier versions, even if a data filter is configured for Full Refresh, it will not be applied during CDC and Incremental, even if the OLake Go version is upgraded; new job must be created to use data filtering for CDC and Incremental.
   - If you update an existing job’s filter after it has been created and scheduled (for example, changing conditions a few days later), OLake Go will automatically perform **Clear Destination**, and the next sync will run as a **Full Refresh** that applies the new filter conditions.
   - If a job was originally created without any filter and you later add a filter, OLake Go will again perform **Clear Destination**, and the next sync will be a **Full Refresh** that uses the newly added filter.
 :::
 
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/data-filter.webp" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "550px" }}
-       loading="lazy" decoding="async"
-        />
-</div>
+<Figure src='/img/docs/terminologies/data-filter.webp' alt='Olake Partition output' width='550px' />
 
 ---
 
 ### 4. Schema
 
-Schema is the structure of the tables (or streams) that OLake creates when it scans and discovers the source data. The ability to adjust a schema (add/remove columns, change types) without rewriting the entire table is called `Schema Evolution`. For more information, refer to [Schema Evolution Feature](/docs/features/schema/). <br/> After streams discovery is complete, OLake Go presents all available columns for each selected table. Schema management in OLake Go allows you to control which columns from your source tables are synced to the destination, enabling you to evolve your schema by selecting or deselecting columns as needed. 
+Schema is the structure of the tables (or streams) that OLake creates when it scans and discovers the source data. The ability to adjust a schema (add/remove columns, change types) without rewriting the entire table is called `Schema Evolution`. For more information, refer to [Schema Evolution Feature](/docs/features/schema/).
 
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/column-selection.webp" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "650px" }}
-       loading="lazy" decoding="async"
-        />
-</div>
+After streams discovery is complete, OLake Go presents all available columns for each selected table. Schema management in OLake Go allows you to control which columns from your source tables are synced to the destination, enabling you to evolve your schema by selecting or deselecting columns as needed. 
+
+<Figure src='/img/docs/terminologies/column-selection.webp' alt='Olake Partition output' width='650px' />
 
 <a id="column-selection"></a>
 
@@ -141,7 +130,7 @@ Schema is the structure of the tables (or streams) that OLake creates when it sc
   - OLake Go-generated columns **cannot be deselected**. For more information about these columns, refer to [OLake Go-Generated Columns](/docs/understanding/terminologies/general/?terminology-type=olake#4-olake-go-generated-columns).
   - Any modifications to column selection will take effect starting from the next sync.
 
-  :::info How Column Selection Impacts Existing Data
+  :::info[How Column Selection Impacts Existing Data]
   - If a job previously had all columns selected and some columns are later deselected, the deselected columns will no longer sync new data in subsequent syncs. However, the historical data for those columns will remain in the destination.
   - When new columns are added to the source and enabled in OLake Go, they will be synced starting from the next run. Previously ingested records in the destination will not be backfilled, and the new columns will remain null (or blank) for those older rows.
   - If you want data for newly selected columns to be populated for **all existing rows** in the destination, you must run **Clear Destination** to clear all existing data in the destination and perform a **full load** again.
@@ -164,7 +153,7 @@ Schema is the structure of the tables (or streams) that OLake creates when it sc
 
     ![Enabled Source Naming Convention](/img/docs/terminologies/source_naming_on.webp)
 
-:::note Version Compatibility
+:::note[Version Compatibility]
 - Column selection and automatic sync of new columns are available in **OLake Go v0.4.0** and **OLake UI v0.3.1** or later. <br/>Jobs created before these versions must be run on OLake Go v0.4.0+ and OLake UI v0.3.1+ to use these features; newly created jobs have them enabled by default.
 - Source Naming Convention is available in **OLake Go v0.7.7** and **OLake UI v0.4.7** or later.
 :::
@@ -181,25 +170,15 @@ Unlike traditional systems like Hive, Iceberg's approach uses "hidden partitioni
 
 - **Usage Format:**  `"partition_regex" = "/{field_name, transform}/{next_field, transform}"` \
   Example:-
-    - Partition Regex : `"/{created_at, day}"` => Partitioning done on the `created_at` field, transformed using 'day'.
+    - **Partitioning regex**: `/{created_at, day}` partitions on the `created_at` field, transformed using `day`.
 
 *For input as given below,*
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/partition.webp" 
-       alt="Olake Partition"
-       style={{ width: "100%", maxWidth: "700px" }} 
-       loading="lazy" decoding="async"
-       />
-</div>
+
+<Figure src='/img/docs/terminologies/partition.webp' alt='Olake Partition' width='700px' />
 
 *As seen below, partition on created_at field, tranformation using 'day' has been done.*
-<div style={{ textAlign: "center" }}>
-  <img src="/img/docs/terminologies/partition-output.webp" 
-       alt="Olake Partition output"
-       style={{ width: "100%", maxWidth: "750px" }} 
-       loading="lazy" decoding="async"
-       />
-</div> 
+
+<Figure src='/img/docs/terminologies/partition-output.webp' alt='Olake Partition output' width='750px' />
 
 \
 **Benefits of Partitioning:**
@@ -211,6 +190,8 @@ Unlike traditional systems like Hive, Iceberg's approach uses "hidden partitioni
 - **Hidden Partitioning:** Writers don't need to manually compute or supply partition values; For example, Iceberg derives them from source columns (e.g., converting a timestamp to a date). This avoids silent errors like incorrect formats or time zones (common in Hive).
 
 ---
+
+<a id="7-tablecolumn-normalization--destination-database-creation"></a>
 
 ### 6. Table/Column Normalization & Destination Database Creation
 
@@ -230,10 +211,10 @@ Example:
 When a job is created and streams are discovered, a destination database is automatically created to store the synced tables.
 
 The default destination database name is:  
-`jobname_database_{$source_namespace$}`
+`<job_name>_<database>_${source_namespace}`
 
 In case of sources like MySql, Oracle etc., it will be:  
-`jobname_{$source_namespace}` where `source_namespace = database`
+`<job_name>_${source_namespace}` where `source_namespace = database`
 
 ![Job creation screen with IcebergDB table and sync options](/img/docs/terminologies/destination_db.webp)
 
@@ -245,28 +226,26 @@ When editing the destination database, there are two options:
 
 The database name prefix is set to `jobname_database` by default, followed by the dynamic source namespace. Users can customize the prefix to any value, which will then be applied across all namespaces. The resulting destination databases with the chosen prefix will be displayed in a list.
 
-<div className='mx-auto w-3/5'>![Iceberg Database Name settings with prefix and namespace options](/img/docs/terminologies/dynamic.webp)</div>
+<Figure src='/img/docs/terminologies/dynamic.webp' alt='Iceberg Database Name settings with prefix and namespace options' width='60%' />
 
 #### 2. **Custom**
 
 This option allows users to create a single, custom destination database for all streams, without including the namespace. As a result, all streams will share a single destination database name.
 
-<div className='mx-auto w-3/5'>![Iceberg DB custom folder name setup for all tables](/img/docs/terminologies/custom.webp)</div>
+<Figure src='/img/docs/terminologies/custom.webp' alt='Iceberg DB custom folder name setup for all tables' width='60%' />
 
 The database name will be updated here after saving the changes.
 
-<div className='mx-auto w-3/5'>
-  ![Iceberg DB name selected as sales_db](/img/docs/terminologies/saving_changes.webp)
-</div>
+<Figure src='/img/docs/terminologies/saving_changes.webp' alt='Iceberg DB name selected as sales_db' width='60%' />
 
 For each stream, the destination will be displayed within the stream’s configuration settings as:  
 `destinationDB/normalised_tablename`
 
-![Table destination path shown as sales_db/users for sync](/img/docs/terminologies/each_stream.webp)
+![Destination Table path shown at the top of the selected stream's settings](/img/docs/terminologies/each_stream.webp)
 
 Once the sync is complete, the streams will be available in the Iceberg database at the destination, with the corresponding tables stored within it and can be queried by any query engine.
 
-<div className='mx-auto w-2/5'>![The selected Athena database is sales_db, and it contains the agents, orders, and users tables.](/img/docs/terminologies/complete_1.webp)</div>
+<Figure src='/img/docs/terminologies/complete_1.webp' alt='The selected Athena database is sales_db, and it contains the agents, orders, and users tables.' width='40%' />
 
 ---
 
@@ -275,23 +254,97 @@ Once the sync is complete, the streams will be available in the Iceberg database
 These modes control how records are written to the destination for CDC and Incremental syncs. These modes can be configured in the Streams panel after discovery completes.
 
 ::::info
-- By default, all streams are set to `All Upsert`.
-- All streams can be switched to **Append** with the global selector `All Append`, or overridden per table via the stream’s **Ingestion Method**.
+- By default, all streams are set to `All Upsert`, except for **Kafka** and **S3** sources, which default to **Append** mode.
+- All streams can be switched to **Append** with the global selector `All Append`, or overridden per table with the stream's **Ingestion Mode**.
 ::::
 
-![Global Ingestion Method](/img/docs/terminologies/all_append_upsert.png)
+![Global Ingestion Mode](/img/docs/terminologies/all_append_upsert.webp)
+
+#### Ingestion Mode 
+
+- Available in the Streams panel for each table/collection through the **Ingestion Mode** control on the stream's **Config** tab.
+- Use it to override the global selection (`All Upsert` or `All Append`) for specific tables.
+- Example: Consider three tables, **orders**, **customers** and **logs**, in the `Streams` view. Keep the global mode as `All Upsert` for **orders** and **customers** to only observe the latest state, and set **logs** to `Append` in its **Ingestion Mode** to retain full history; the global selector then shows `Custom` which indicates that we have a combination of append and upsert modes in the particular sync.
+
+::::tip[Important to Know!]
+- What happens when newly discovered streams show up in the Streams panel?
+  - If all tables are Upsert (global `All Upsert`), new tables default to Upsert.
+  - If all tables are Append (global `All Append`), new tables default to Append.
+  - If the selection is `Custom` (mix of Append and Upsert), new tables default to Upsert.
+  To change this for any table, adjust the per-table **Ingestion Mode** in the Streams section or apply a global selection before running.
+- Full Refresh is always Append. The Append/Upsert choice applies to CDC and Incremental phases.
+::::
 
 #### Upsert
 - Ensures no duplicate records at the destination. For a given key, only the most recent row value is transferred and kept in the destination.
+- When using Upsert mode, OLake Go offers three upsert type options for writing to Iceberg destinations:
+
+  - **Equality Deletes**: Identifies rows to delete by matching the `_olake_id` value, which is derived from the primary key (Iceberg V2).
+  - **Positional Deletes**: Identifies rows to delete by file path and row position (Iceberg V2).
+  - **Deletion Vector**: Identifies rows to delete using a compact bitmap per data file (Iceberg V3). Deletion vectors put the table on Iceberg format version 3, which OLake Fusion v0.2.2 does not compact or clean up.
+
+  The default delete format is the first of **equality deletes**, **positional deletes** and **deletion vectors** that every selected query engine can read, the destination catalog accepts and the source allows. Different streams can have different upsert type in a particular job.
+
+  Since OLake Go v1.1.2 the destination catalog narrows the list: no deletion vectors on Nessie, deletion vectors only on Unity Catalog, and positional deletes or deletion vectors on Snowflake Horizon. Kafka sources, and Postgres sources with **Preserve TOAST Values** on, offer positional deletes and deletion vectors only. With no query engine selected, the default is therefore equality deletes, except on Snowflake Horizon and Kafka (positional deletes) and Unity Catalog (deletion vectors).
+
+  :::note[Kafka source]
+  - For Kafka source, upsert supports positional deletes and deletion vectors, not equality deletes.
+  - When Upsert is selected, you must configure at least one **Dedup Key** in the stream Configuration tab before the job can be saved.
+
+    <div style={{textAlign: 'center'}}>
+      <img src="/img/docs/terminologies/dedupe_key.webp" alt="Dedupe key selection" style={{width: '70%', maxWidth: '600px'}} loading="lazy" decoding="async" />
+    </div>
+  :::
+  
+  See [Delete Format Support by Query Engine](/docs/understanding/compatibility-engines/#delete-format-support-by-query-engine) to check which formats different query engines support. The upsert functionality remains the same, only the format of delete files changes.
+
+  :::important[Upsert Type Changes]
+  - Switching from **equality deletes** to **positional deletes** or **deletion vectors** on existing jobs is supported. Subsequent syncs use the new format, and OLake Go builds indexes to migrate existing equality delete files to the new format. Switching to deletion vectors upgrades the existing table to Iceberg format version 3. This cannot be undone, and engines that read only version 2 tables stop reading it. 
+  - Switching from **positional deletes** to **equality deletes** also keeps the table.
+  - Switching from **deletion vectors** to **equality deletes** or **positional deletes** triggers **Clear Destination**, because the table is already on Iceberg v3 and cannot go back to v2 delete files.
+  - Switching from **positional deletes** to **deletion vectors** also triggers **Clear Destination**. OLake Go migrates only equality deletes to deletion vectors in place.
+  :::
+
+  :::warning
+  Delete format options require every component below to meet these minimum version requirements. 
+  - OLake Go **v0.11.0 and above** (positional deletes alone need OLake Go v0.10.0 and OLake UI v0.5.1).
+  - OLake UI **0.6.0 and above**.
+  - Helm chart **0.0.28 and above**.
+  - OLake worker **0.3.11 and above**.
+
+  For instance, if the OLake UI is updated but the OLake worker, Helm chart, or OLake Version is still on an older version, sync jobs might fail.
+  :::
+
+  :::info
+  Positional deletes and deletion vector need persistent index storage. Without it, every sync rebuilds the index by scanning the whole Iceberg table before it writes; results stay correct, but each run gets slower as the table grows. The index needs block storage or a local disk, never a shared network filesystem such as Network File System (NFS), Amazon EFS or Azure Files.
+
+  To learn how to set that up for your deployment, see:
+  - **Kubernetes (Helm):** [Index Storage for Positional Delete/Deletion Vector Writes](/docs/install/kubernetes/#index-storage-for-positional-delete-deletion-vector-writes)
+  - **Docker Compose (OLake UI):** [Index DB Setup for Positional Delete/Deletion Vector Writes](/docs/install/olake-ui/#index-db-setup-for-positional-delete-deletion-vector-writes)
+  - **Docker CLI:** [Index Storage for Positional Deletes and Deletion Vectors](/docs/install/docker-cli/#index-storage)
+  :::
+
 - Example: Suppose a transaction with `id = 1` changes over time:
   1. T1: amount = 100, status = "created"
   2. T2: amount = 120, status = "closed" (latest)
 
   With Upsert, the destination keeps only the latest version for `id = 1` (T2: amount = 120, status = "closed"). Earlier versions are not kept as separate rows.
-- How duplicates are avoided: A delete file is maintained that stores the `_olake_id` of the previous version.
+
+- **Equality deletes:** How duplicates are avoided: A delete file is maintained that stores the `_olake_id` of the previous version.
   - Before change (T1 ingested): destination has `id = 1` with amount = 100, status = "created".
   - On change (T2 ingested via CDC): the existing `id = 1` is referenced in the delete file; the new row for `id = 1` with amount = 120, status = "closed" is written to destination.
   - Result: destination retains only the latest row for `id = 1` (T2), so no duplicates.
+
+- **Positional deletes:** How duplicates are avoided: A positional delete file records the data file path and row position of the previous version. OLake Go maintains an index that maps each `_olake_id` to where its current row lives in the table.
+  - Before change (T1 ingested): destination has `id = 1` with amount = 100, status = "created" in a data file (for example, `.../data-00001.parquet` at row position 42).
+  - On change (T2 ingested via CDC): the delete file marks that file path and row position as deleted; the new row for `id = 1` with amount = 120, status = "closed" is written to destination.
+  - Result: destination retains only the latest row for `id = 1` (T2), so no duplicates.
+
+- **Deletion vectors:** How duplicates are avoided: A binary bitmap (deletion vector) is maintained per data file, stored in a Puffin file, with one bit per row position. OLake Go maintains an index that maps each _olake_id to the data file and row position where its previous version lives, same as with positional deletes.
+  - Before change (T1 ingested): destination has `id = 1` with amount = 100, status = "created" in a data file (for example, `.../data-00001.parquet` at row position 42).
+  - On change (T2 ingested via CDC): the bit at position 42 in the deletion vector for `data-00001.parquet` is set to `1` (deleted); the new row for `id = 1` with amount = 120, status = "closed" is written to destination in a new data file.
+  - Result: destination retains only the latest row for id = 1 (T2), so no duplicates. Readers skip position 42 by checking the bitmap instead of scanning multiple delete files.
+
 - Recommended for transactional tables where the latest state is required (e.g., orders, customers, products).
 
 #### Append
@@ -299,23 +352,6 @@ These modes control how records are written to the destination for CDC and Incre
 - Example: Using the same sequence for `id = 1`, the destination will contain both T1 and T2 as separate rows. This preserves the change history, enabling analysis of how the record evolved over time.
 - Recommended for audit, logs, and event streams where full change history is desired.
  - No delete files: All records are transferred to the destination as-is, even if duplicates occur.
-
-#### Ingestion Mode 
-
-![Ingestion Method](/img/docs/terminologies/ingest_section.png)
-
-- Available in the Streams panel for each table/collection via the stream’s **Ingestion Method** control.
-- Use it to override the global selection (`All Upsert` or `All Append`) for specific tables.
-- Example: Consider three tables— **orders**, **customers**, and **logs** in the `Streams` view. Keep the global mode as `All Upsert` for **orders** and **customers** to only observe the latest state, and set **logs** to `Append` in its `Ingestion Method` to retain full history; the global selector then shows `Custom` which indicates that we have a combination of append and upsert modes in the particular sync.
-
-::::tip[Important to Know!]
-- What happens when newly discovered streams show up in the Streams panel?
-  - If all tables are Upsert (global `All Upsert`), new tables default to Upsert.
-  - If all tables are Append (global `All Append`), new tables default to Append.
-  - If the selection is `Custom` (mix of Append and Upsert), new tables default to Upsert.
-  To change this for any table, adjust the per-table Ingestion Method in the Streams section or apply a global selection before running.
-- Full Refresh is always Append. The Append/Upsert choice applies to CDC and Incremental phases.
-::::
 
 ---
 
@@ -330,9 +366,10 @@ When multiple streams are selected using checkboxes, users can trigger a bulk co
 - **Sync Mode**
 - **Cursor Fields:** Shown only if Sync mode is *Full Refresh + Incremental*. Only columns that are common across all selected streams are available for cursor field selection.
 - **Data Filter (Column and Values):** Only columns that are common across all selected streams and have similar data types are available for data filter configuration.
+- **Deduplication Keys (Kafka only):** When Upsert mode is selected for Kafka sources, only columns that are common across all selected streams are available for dedup key selection.
 - **Partition Regex Value**
 
-::::info Important Considerations
+::::info[Important Considerations]
 - **Overwriting Existing Configurations:** Existing configurations are overwritten only for the modified properties. If a user uses the bulk configure option to change only a few properties of a previously configured stream, properties configured outside the bulk configure feature remain unchanged.
 - **Warning on Reconfiguration:** If a few streams are already configured and the user configures them again via Bulk Configuration, a warning modal will appear to confirm the action. Changing an already configured stream property will trigger a clear destination run.
 ::::

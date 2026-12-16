@@ -1,0 +1,362 @@
+---
+slug: enable-change-tracking-sql-server
+title: "Enable Change Tracking in SQL Server: Steps, Syntax & Examples"
+description: "Learn how to enable change tracking in SQL Server using T-SQL, configure database and table settings, track updated columns, and retrieve data changes."
+date: 2026-12-07
+authors: [anshika]
+tags: [mssql, cdc, replication]
+image: /img/blog/cover/enable-change-tracking-sql-server-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Enable Change Tracking in SQL Server: Steps, Syntax & Examples cover](/img/blog/cover/enable-change-tracking-sql-server-cover.webp)
+
+Keeping another system in sync with SQL Server, whether a cache, a search index, a mobile app, or a data lake, starts with one question: which rows changed since the last sync? Comparing full tables or relying on `last_modified` columns works until it doesn't, because timestamps get missed and deletes leave no trace. SQL Server's built-in change tracking answers that question directly and cheaply.
+
+This guide explains what change tracking is, how it works, what it requires, and how to enable it on a database and its tables with T-SQL. It then walks through retrieving changes with `CHANGETABLE()`, tracking updated columns, managing retention, and disabling the feature cleanly.
+
+## What Is Change Tracking in SQL Server?
+
+Change tracking is a lightweight SQL Server feature that records which rows in a table were inserted, updated, or deleted, so applications can fetch only the changed rows instead of rereading the whole table. It is available in SQL Server, Azure SQL Database, and Azure SQL Managed Instance.
+
+Change tracking answers "what changed since my last sync?" It records the primary key of each changed row, the type of operation, and optionally which columns were updated. It does not store old values or every intermediate change. To get the current data, an application joins the change information back to the source table.
+
+That design makes it a different tool from SQL Server's Change Data Capture (CDC):
+
+| Aspect | Change tracking | Change Data Capture (CDC) |
+| --- | --- | --- |
+| What it records | That a row changed, its key, and the operation | Every change, with before and after column values |
+| History | Net change only; latest data is read from the table | Full history of intermediate values |
+| When it is recorded | Synchronously, in the same transaction as the DML | Asynchronously, by reading the transaction log |
+| Dependencies | None beyond the database engine | SQL Server Agent jobs for capture and cleanup |
+| Storage overhead | Low | Higher, since full row images are stored |
+| Typical uses | Cache and app sync, incremental ETL, lakehouse replication of current state | Auditing, slowly changing dimensions, event streaming of every change |
+
+If a downstream system only needs to mirror the current state of a table, change tracking is usually the simpler and cheaper option. If it needs to know every value a row held over time, CDC is the right choice.
+
+## How Change Tracking Works in SQL Server
+
+Change tracking is built on a single number: the change tracking version. The database keeps one version counter, and every committed transaction that modifies a tracked table moves it forward. Each changed row is stamped with the version of the transaction that last changed it.
+
+![SQL Server records each change in an internal change tracking table in the same transaction, and a sync job reads only the rows changed since its last saved version](/img/blog/2026/7/enable-change-tracking-sql-server-sync-loop.webp)
+
+On the write side, SQL Server does the work automatically. When an INSERT, UPDATE, or DELETE commits on a tracked table, the engine writes a small entry to an internal change tracking table in the same transaction. The entry holds the row's primary key, the operation, the version, and optionally a bitmask of updated columns. No triggers are created and the table's definition does not change.
+
+On the read side, a sync job runs a simple loop:
+
+1. Load the version saved at the end of the previous run, called `last_sync_version`.
+2. Call `CHANGETABLE(CHANGES ...)` with that version to get every row changed since then.
+3. Join the results to the source table to get current values, and apply them to the target.
+4. Save the current version so the next run starts from there.
+
+Change tracking reports net changes. If a row is inserted and then updated three times between syncs, the next sync sees one row, reported as an insert, with its current values. If the primary key itself changes, SQL Server reports a delete of the old key and an insert of the new one.
+
+## SQL Server Change Tracking Requirements
+
+Change tracking has few prerequisites, but each one matters:
+
+| Requirement | Detail |
+| --- | --- |
+| Platform | SQL Server, Azure SQL Database, or Azure SQL Managed Instance |
+| Compatibility level | 90 or higher. Below that, change tracking can be configured but `CHANGETABLE` returns an error |
+| Primary key | Every tracked table needs one, since the primary key is how changed rows are identified |
+| Permission to enable | `ALTER DATABASE` on the database and `ALTER` on each table |
+| Permission to read changes | `SELECT` on the primary key columns and `VIEW CHANGE TRACKING` on the table or its schema |
+| Isolation level (recommended) | Snapshot isolation enabled on the database, so a sync reads changes and data consistently |
+
+Snapshot isolation is the one item teams often skip. Without it, rows can change between the moment the sync job reads `CHANGETABLE` and the moment it reads the source table, which can produce inconsistent results. Enabling it is a single statement:
+
+```sql
+ALTER DATABASE SalesDB SET ALLOW_SNAPSHOT_ISOLATION ON;
+```
+
+A dedicated sync user should get only what it needs:
+
+```sql
+GRANT SELECT ON SCHEMA::dbo TO sync_user;
+GRANT VIEW CHANGE TRACKING ON SCHEMA::dbo TO sync_user;
+```
+
+## How to Enable Change Tracking at the Database Level
+
+Change tracking is switched on in two stages: first for the database, then for each table. The database setting turns on the feature and defines how long change information is kept.
+
+```sql
+ALTER DATABASE SalesDB
+SET CHANGE_TRACKING = ON
+(CHANGE_RETENTION = 2 DAYS, AUTO_CLEANUP = ON);
+```
+
+The two options control retention:
+
+- **`CHANGE_RETENTION`** sets how long change entries are kept, in `DAYS`, `HOURS`, or `MINUTES`. If omitted, SQL Server uses 2 days.
+- **`AUTO_CLEANUP`** turns the background cleanup task on or off. It is on by default and should normally stay on.
+
+Pick a retention period that is longer than the longest gap that can occur between two syncs, including weekends, maintenance windows, and outages. If a sync falls behind the retention window, the changes it needs are already gone.
+
+The same setting is also available in SQL Server Management Studio, under **Database Properties**, on the **Change Tracking** page.
+
+**Check that it worked** with the `sys.change_tracking_databases` catalog view:
+
+```sql
+SELECT DB_NAME(database_id) AS database_name,
+       is_auto_cleanup_on,
+       retention_period,
+       retention_period_units_desc
+FROM sys.change_tracking_databases;
+```
+
+Enabling change tracking on the database does not track anything by itself. No table is tracked until it is enabled explicitly, as shown next.
+
+## How to Enable Change Tracking for a Table
+
+With the database enabled, turn on tracking for each table that needs it. The table must have a primary key:
+
+```sql
+CREATE TABLE dbo.orders (
+    order_id     INT           NOT NULL PRIMARY KEY,
+    customer_id  INT           NOT NULL,
+    status       VARCHAR(20)   NOT NULL,
+    amount       DECIMAL(10,2) NOT NULL,
+    updated_at   DATETIME2     NOT NULL
+);
+
+ALTER TABLE dbo.orders
+ENABLE CHANGE_TRACKING
+WITH (TRACK_COLUMNS_UPDATED = ON);
+```
+
+The `TRACK_COLUMNS_UPDATED` option is off by default. When it is on, SQL Server also records which columns each UPDATE changed. That lets a sync job skip rows where only irrelevant columns changed, or send only modified columns downstream, at the cost of a little extra storage.
+
+To enable a table without column tracking, omit the `WITH` clause:
+
+```sql
+ALTER TABLE dbo.customers ENABLE CHANGE_TRACKING;
+```
+
+**Enable many tables at once** by generating the statements from the catalog. This script enables every table in the `dbo` schema that has a primary key and is not tracked yet:
+
+```sql
+SELECT 'ALTER TABLE ' + QUOTENAME(s.name) + '.' + QUOTENAME(t.name)
+     + ' ENABLE CHANGE_TRACKING WITH (TRACK_COLUMNS_UPDATED = ON);'
+FROM sys.tables AS t
+JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+WHERE s.name = 'dbo'
+  AND OBJECTPROPERTY(t.object_id, 'TableHasPrimaryKey') = 1
+  AND t.object_id NOT IN (SELECT object_id FROM sys.change_tracking_tables);
+```
+
+Review the generated statements, then run them.
+
+**Confirm which tables are tracked** with `sys.change_tracking_tables`:
+
+```sql
+SELECT OBJECT_SCHEMA_NAME(object_id) AS schema_name,
+       OBJECT_NAME(object_id)        AS table_name,
+       is_track_columns_updated_on,
+       min_valid_version
+FROM sys.change_tracking_tables;
+```
+
+## SQL Server Change Tracking Examples
+
+The example below runs a few statements against the tracked `dbo.orders` table and shows what change tracking reports for them.
+
+**Record the starting version** before making changes. In a real sync job, this value comes from the previous run:
+
+```sql
+SELECT CHANGE_TRACKING_CURRENT_VERSION() AS current_version;
+```
+
+**Make some changes:**
+
+```sql
+INSERT INTO dbo.orders (order_id, customer_id, status, amount, updated_at)
+VALUES (101, 7, 'pending', 49.90, SYSUTCDATETIME());
+
+UPDATE dbo.orders SET status = 'shipped', updated_at = SYSUTCDATETIME()
+WHERE order_id = 101;
+
+UPDATE dbo.orders SET amount = 120.00 WHERE order_id = 102;
+
+DELETE FROM dbo.orders WHERE order_id = 103;
+```
+
+**See what changed** since the starting version:
+
+```sql
+SELECT ct.order_id,
+       ct.SYS_CHANGE_OPERATION,
+       ct.SYS_CHANGE_VERSION,
+       ct.SYS_CHANGE_CREATION_VERSION
+FROM CHANGETABLE(CHANGES dbo.orders, 0) AS ct
+ORDER BY ct.SYS_CHANGE_VERSION;
+```
+
+![Four statements collapse into three net changes in CHANGETABLE: order 101 as an insert, order 102 as an update to amount, and order 103 as a delete](/img/blog/2026/7/enable-change-tracking-sql-server-changetable-result.webp)
+
+Three points stand out in the result. Order 101 appears once, as an insert, even though it was also updated, because change tracking reports the net change relative to the version passed in. Order 102 is an update, and since column tracking is on, its changed-column mask identifies `amount`. Order 103 is a delete, so only its key is available, since the row no longer exists.
+
+**Add context to a change.** Applications can tag their own writes, which helps a two-way sync skip changes it made itself:
+
+```sql
+DECLARE @ctx VARBINARY(128) = CAST('sync-app' AS VARBINARY(128));
+
+WITH CHANGE_TRACKING_CONTEXT (@ctx)
+UPDATE dbo.orders SET status = 'delivered' WHERE order_id = 101;
+```
+
+The context value then appears in the `SYS_CHANGE_CONTEXT` column for that change.
+
+## How to Retrieve Changes Using CHANGETABLE()
+
+`CHANGETABLE()` is the function that exposes change tracking data. It has two forms:
+
+- **`CHANGETABLE(CHANGES table, last_sync_version)`** returns one row for every row changed since `last_sync_version`. Passing `NULL` returns all tracked changes.
+- **`CHANGETABLE(VERSION table, (pk_columns), (pk_values))`** returns the latest change information for a single row.
+
+The `CHANGES` form returns these columns:
+
+| Column | Meaning |
+| --- | --- |
+| `SYS_CHANGE_VERSION` | Version of the last change to the row |
+| `SYS_CHANGE_CREATION_VERSION` | Version of the last insert of the row |
+| `SYS_CHANGE_OPERATION` | `I` for insert, `U` for update, `D` for delete |
+| `SYS_CHANGE_COLUMNS` | Bitmask of updated columns; NULL if column tracking is off, for inserts and deletes, or when all non-key columns changed |
+| `SYS_CHANGE_CONTEXT` | Optional context set with `WITH CHANGE_TRACKING_CONTEXT` |
+| Primary key columns | Identify the changed row |
+
+### A complete, safe sync query
+
+A production sync job should validate its saved version, read changes and data from one consistent snapshot, and join back to the table for current values:
+
+```sql
+SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
+BEGIN TRAN;
+
+DECLARE @last_sync_version BIGINT = 1000;  -- loaded from the sync job's state
+DECLARE @min_valid_version BIGINT =
+    CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.orders'));
+
+IF @last_sync_version < @min_valid_version
+BEGIN
+    -- changes were cleaned up: reload the full table instead
+    RAISERROR('Full reload required for dbo.orders', 16, 1);
+    ROLLBACK TRAN;
+    RETURN;
+END;
+
+DECLARE @current_version BIGINT = CHANGE_TRACKING_CURRENT_VERSION();
+
+SELECT ct.order_id,
+       ct.SYS_CHANGE_OPERATION,
+       o.customer_id, o.status, o.amount, o.updated_at
+FROM CHANGETABLE(CHANGES dbo.orders, @last_sync_version) AS ct
+LEFT JOIN dbo.orders AS o
+       ON o.order_id = ct.order_id;
+
+COMMIT TRAN;
+-- persist @current_version as the next @last_sync_version
+```
+
+The `LEFT JOIN` matters: deleted rows no longer exist in `dbo.orders`, so an inner join would silently drop them.
+
+### Checking which columns changed
+
+When `TRACK_COLUMNS_UPDATED` is on, `CHANGE_TRACKING_IS_COLUMN_IN_MASK()` decodes the bitmask for a given column:
+
+```sql
+SELECT ct.order_id,
+       CHANGE_TRACKING_IS_COLUMN_IN_MASK(
+           COLUMNPROPERTY(OBJECT_ID('dbo.orders'), 'status', 'ColumnId'),
+           ct.SYS_CHANGE_COLUMNS) AS status_changed
+FROM CHANGETABLE(CHANGES dbo.orders, @last_sync_version) AS ct
+WHERE ct.SYS_CHANGE_OPERATION = 'U';
+```
+
+### Checking a single row
+
+```sql
+SELECT ct.SYS_CHANGE_VERSION, ct.SYS_CHANGE_CONTEXT
+FROM CHANGETABLE(VERSION dbo.orders, (order_id), (101)) AS ct;
+```
+
+`SYS_CHANGE_VERSION` is NULL if the row has not changed since tracking was enabled, or if its change information has already been cleaned up.
+
+## How to Manage Change Tracking Retention
+
+Change tracking keeps entries only for the retention period set on the database. Once the cleanup task removes them, a sync job that has not run since then can no longer fetch incremental changes, and has to reload the table from scratch.
+
+![A sync job that last ran inside the retention window can read changes incrementally, while one that falls outside it must reload the full table](/img/blog/2026/7/enable-change-tracking-sql-server-retention-window.webp)
+
+**Change the retention period** at any time without disabling change tracking:
+
+```sql
+ALTER DATABASE SalesDB
+SET CHANGE_TRACKING (CHANGE_RETENTION = 7 DAYS);
+```
+
+**Pause cleanup temporarily** if a downstream system is down and needs more time to catch up, then turn it back on once the sync recovers:
+
+```sql
+ALTER DATABASE SalesDB SET CHANGE_TRACKING (AUTO_CLEANUP = OFF);
+-- ... let the sync catch up ...
+ALTER DATABASE SalesDB SET CHANGE_TRACKING (AUTO_CLEANUP = ON);
+```
+
+Leaving cleanup off for long periods lets the internal tables grow without limit, so treat this as a short-term measure.
+
+**Always validate before syncing.** `CHANGE_TRACKING_MIN_VALID_VERSION()` returns the oldest version that is still complete for a table. If the saved `last_sync_version` is lower, the job must do a full reload rather than an incremental read:
+
+```sql
+SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.orders')) AS min_valid_version,
+       CHANGE_TRACKING_CURRENT_VERSION()                        AS current_version;
+```
+
+A few practical guidelines help with sizing:
+
+- Set retention to several times the normal sync interval, so a missed run or a long weekend does not force a reload.
+- Watch for `TRUNCATE TABLE`. It resets change tracking for that table, which invalidates any saved version and forces a reload.
+- Monitor the size of the internal change tables on busy databases, and keep retention no longer than recovery actually needs, since longer retention means more storage and slower cleanup.
+
+## How to Disable Change Tracking in SQL Server
+
+Disabling change tracking happens in the reverse order of enabling it: first every tracked table, then the database. SQL Server refuses to turn off change tracking for a database while any table in it is still tracked.
+
+**Step 1: Disable tracking on each table.**
+
+```sql
+ALTER TABLE dbo.orders DISABLE CHANGE_TRACKING;
+```
+
+To generate the statements for every tracked table in the database:
+
+```sql
+SELECT 'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(object_id)) + '.'
+     + QUOTENAME(OBJECT_NAME(object_id)) + ' DISABLE CHANGE_TRACKING;'
+FROM sys.change_tracking_tables;
+```
+
+**Step 2: Disable tracking on the database** once `sys.change_tracking_tables` returns no rows:
+
+```sql
+ALTER DATABASE SalesDB SET CHANGE_TRACKING = OFF;
+```
+
+Keep three consequences in mind before disabling:
+
+- All change tracking information for the table is removed immediately, and it cannot be recovered.
+- Every downstream sync job that depends on the table loses its incremental position. If tracking is enabled again later, those jobs must start with a full reload.
+- Some schema changes, such as changing the primary key, require change tracking to be disabled on the table first and enabled again afterward, which also resets its history.
+
+To turn off only column-level tracking while keeping row-level tracking, disable and re-enable the table without the `TRACK_COLUMNS_UPDATED` option.
+
+## Conclusion
+
+Change tracking gives SQL Server a simple, built-in answer to the most common sync question: which rows changed since the last run. It records the primary key and operation for every change in the same transaction as the write, needs no SQL Server Agent jobs or triggers, and lets any downstream system read net changes with a single `CHANGETABLE()` call.
+
+Setting it up takes two statements, one for the database and one per table, but running it reliably depends on a few habits: give every tracked table a primary key, use snapshot isolation for sync reads, always validate the saved version against `CHANGE_TRACKING_MIN_VALID_VERSION()`, size retention well beyond the normal sync interval, and plan for full reloads after truncates or long outages. When a downstream system needs every intermediate value rather than the current state, switch to Change Data Capture instead.
+
+<BlogCTA />
