@@ -70,13 +70,13 @@ cd diagrams/tools && python3 gen.py       # rewrites the .drawio, the library, a
 
 ## The design language (page 00 has the full legend)
 
-**Colour is semantic, never decorative.** Blue `#193AE6` = OLake compute · slate `#475A70` = external systems · green `#059669` = durable/committed · amber `#D97706` = state and bookkeeping · rose `#DC2626` = failure and retry. Each is a 2 px stroke over a light tint of the same hue; zones get a solid colour title tab.
+**Colour is semantic, never decorative.** Blue `#193AE6` = OLake compute · slate `#475A70` = external systems · green `#059669` = durable/committed · amber `#D97706` = state and bookkeeping · rose `#DC2626` = failure and retry. Each is a thin outline over a light tint of the same hue (0.72 px, set once as `BORDER` in `gen.py`); zones get a solid colour title tab.
 
 **One meaning per shape**, applied consistently:
 
 | Shape | Means |
 | --- | --- |
-| **Cylinder** (+ vendor mark, + the streams it holds) | any *system that stores data*: source database, Kafka, catalog |
+| **Cylinder** (+ vendor mark, + the streams or entries it holds) | any *system that stores data*: source database, Kafka, catalog |
 | **Bucket** | object storage |
 | **Table card** (grid glyph + name) | a *table* at the destination — never a bare rectangle |
 | **UML component** (component marker in the top-right corner) | anything OLake runs: driver, reader, writer, engine stage |
@@ -90,9 +90,9 @@ cd diagrams/tools && python3 gen.py       # rewrites the .drawio, the library, a
 
 **Inline code.** Backticks inside any node or table label render monospace in the accent colour, so a bare op code reads as code: `` `i` only exists in the overlap window ``.
 
-**Edges.** Solid slate = data flow · dashed amber = state and metadata · bold green = atomic commit · red = failure path. Label non-obvious arrows with verbs; two-way arrows only for real request/response pairs. Labels sit *beside* the line — above a horizontal edge, to the right of a vertical one — never on an opaque badge that punches a hole in whatever is behind it.
+**Edges.** Solid slate = data flow · dashed amber = state and metadata · solid green = atomic commit · red = failure path. Every arrow is thinner than an outline; the widths are in `EK`. Label non-obvious arrows with verbs; two-way arrows only for real request/response pairs. Labels sit *beside* the line — above a horizontal edge, to the right of a vertical one — never on an opaque badge that punches a hole in whatever is behind it.
 
-**Rules.** Real values in every shape (ctid ranges, LSNs, `id 2 · Bob`) — never placeholder boxes. Vendor marks identify a system, but the shape still carries the meaning. Twelve primary nodes per page maximum; split rather than shrink the type. Every page gets a title, a one-sentence caption, and numbered step circles when order matters. No funnels: show selection as fewer things leaving a stage than entered it. A new concept gets its symbol added to page 00 first.
+**Rules.** The order is always source, OLake, destination: left to right, or top to bottom in a stack. Real values in every shape (ctid ranges, LSNs, `id 2 · Bob`) — never placeholder boxes. Vendor marks identify a system, but the shape still carries the meaning. Twelve primary nodes per page maximum; split rather than shrink the type. Every page gets a title, a one-sentence caption, and numbered step circles when order matters. No funnels: show selection as fewer things leaving a stage than entered it. A new concept gets its symbol added to page 00 first.
 
 Type is Helvetica throughout: 21 bold page titles, 13 bold node names, 11 slate secondary, 11 mono for code identifiers.
 

@@ -8,7 +8,7 @@ Outputs, all from this one source of truth:
 
 Design language v2: vendor marks on source systems, UML component + interface
 notation for the code-shaped parts, real rows in every table, and colour that
-carries meaning at full strength (zone tabs and 2px strokes, not pastel washes).
+carries meaning at full strength (solid zone tabs and outlines, not pastel washes).
 """
 import base64
 import html as H
@@ -29,6 +29,9 @@ FAINT = "#C3CEDD"
 WHITE = "#FFFFFF"
 FONT = "Helvetica"
 MONO = "Courier New"
+BORDER = 0.72  # outline of every shape, in px; every arrow in EK is thinner
+FOLD = 0.52    # page folds, and the sheets behind a stacked file
+HEAD = 8       # arrowhead length in px, whatever the width of the arrow
 
 # hue: (stroke/solid, tint fill, zone wash, deep text)
 HUE = {
@@ -41,11 +44,11 @@ HUE = {
 }
 EDGE = "#33445A"
 EK = {  # edge kinds: colour, width, dashed
-    "data":   (EDGE, 1.8, False),
-    "meta":   ("#D97706", 1.8, True),
-    "commit": ("#059669", 2.6, False),
-    "error":  ("#DC2626", 1.8, False),
-    "faint":  ("#94A3B8", 1.3, True),
+    "data":   (EDGE, 0.45, False),
+    "meta":   ("#D97706", 0.45, True),
+    "commit": ("#059669", 0.65, False),
+    "error":  ("#DC2626", 0.45, False),
+    "faint":  ("#94A3B8", 0.33, True),
 }
 
 
@@ -177,7 +180,7 @@ class Pg:
         return (x + w * fx, y + h * fy)
 
     # ------------------------------------------------ svg helpers
-    def r(self, x, y, w, h, fill, stroke, sw=1.6, rx=8, dash=None):
+    def r(self, x, y, w, h, fill, stroke, sw=BORDER, rx=8, dash=None):
         d = ' stroke-dasharray="6 4"' if dash else ""
         st = f' stroke="{stroke}" stroke-width="{sw}"' if stroke and stroke != "none" else ""
         self.svg.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" '
@@ -191,7 +194,7 @@ class Pg:
         self.svg.append(f'<text x="{x}" y="{y}" font-family="{fam}" font-size="{size}" '
                         f'fill="{color}" text-anchor="{anchor}"{fw}{fi}>{esc(s)}</text>')
 
-    def line(self, pts, color, sw=1.6, dash=False, arrow=True, both=False):
+    def line(self, pts, color, sw, dash=False, arrow=True, both=False):
         d = ' stroke-dasharray="6 4"' if dash else ""
         mk = f' marker-end="url(#ar{color[1:]})"' if arrow else ""
         ms = f' marker-start="url(#ar{color[1:]})"' if both else ""
@@ -294,11 +297,11 @@ class Pg:
     def zone(self, x, y, w, h, title, sub=None, hue="ext", tab=True):
         s, tint, wash, deep = HUE[hue]
         style = (f"rounded=1;absoluteArcSize=1;arcSize=16;html=1;fillColor={wash};"
-                 f"strokeColor={s};strokeWidth=1.6;dashed=0;verticalAlign=top;align=left;"
+                 f"strokeColor={s};strokeWidth={BORDER};dashed=0;verticalAlign=top;align=left;"
                  f"spacingTop=44;spacingLeft=18;fontFamily={FONT};fontSize=11.5;"
                  f"fontColor={SUB};")
         cid = self.cell(sub or "", style, x, y, w, h)
-        self.r(x, y, w, h, wash, s, 1.6, rx=16)
+        self.r(x, y, w, h, wash, s, BORDER, rx=16)
         if tab:
             tw = 24 + len(title) * 7.9
             self.cell(fnt(title, 12.5, WHITE, True),
@@ -328,11 +331,11 @@ class Pg:
         lines = self._lines(title, (sub, sub2), tsize, hue, mono_sub=mono_sub)
         tx = 60 if glyph else 0
         style = (f"rounded=1;absoluteArcSize=1;arcSize=6;html=1;whiteSpace=wrap;"
-                 f"fillColor={fill};strokeColor={s};strokeWidth=1.8;"
+                 f"fillColor={fill};strokeColor={s};strokeWidth={BORDER};"
                  + (f"align=left;spacingLeft={tx};" if glyph else "align=center;")
                  + f"spacingRight=26;fontFamily={FONT};fontSize={tsize};fontColor={INK};")
         cid = self.cell("<br/>".join(fnt_segs(l) for l in lines), style, x, y, w, h)
-        self.r(x, y, w, h, fill, s, 1.8, rx=6)
+        self.r(x, y, w, h, fill, s, BORDER, rx=6)
         # UML component marker in the corner — nothing protrudes, so an incoming
         # arrowhead can never land on it
         self.glyph("component", x + w - 25, y + 7, 17, s)
@@ -351,14 +354,14 @@ class Pg:
         lines = self._lines(title, (sub, sub2), tsize, hue, ssize, mono_sub, scolor)
         tx = 58 if (glyph or mark) else 0
         style = (f"rounded=1;absoluteArcSize=1;arcSize={arc};whiteSpace=wrap;html=1;"
-                 f"fillColor={fill};strokeColor={s};strokeWidth=1.8;fontFamily={FONT};"
+                 f"fillColor={fill};strokeColor={s};strokeWidth={BORDER};fontFamily={FONT};"
                  f"fontSize={tsize};fontColor={INK};"
                  + (f"align=left;spacingLeft={tx};" if tx else "")
                  + ("dashed=1;dashPattern=6 4;" if dashed else ""))
         cid = self.cell("<br/>".join(fnt_segs(l) for l in lines), style, x, y, w, h,
                         parent, off)
         ax, ay = x + off[0], y + off[1]
-        self.r(ax, ay, w, h, fill, s, 1.8, rx=arc, dash=dashed)
+        self.r(ax, ay, w, h, fill, s, BORDER, rx=arc, dash=dashed)
         if glyph:
             self.glyph(glyph, x + 16, y + h / 2 - 14, 28, s, parent, off)
         if mark:
@@ -373,8 +376,8 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         g = self.group(x, y, w, h)
         self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=9;html=1;fillColor={WHITE};"
-                      f"strokeColor={s};strokeWidth=1.6;", 0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, WHITE, s, 1.6, rx=9)
+                      f"strokeColor={s};strokeWidth={BORDER};", 0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, WHITE, s, BORDER, rx=9)
         isz = 26
         self.icon(ic, 11, (h - isz) / 2, isz, g, (x, y))
         lines = [(name, 12, INK, True, False)]
@@ -397,8 +400,8 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         g = self.group(x, y, w, h)
         self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=9;html=1;fillColor={tint};"
-                      f"strokeColor={s};strokeWidth=1.8;", 0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, tint, s, 1.8, rx=9)
+                      f"strokeColor={s};strokeWidth={BORDER};", 0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, tint, s, BORDER, rx=9)
         self.glyph("table", 14, h / 2 - 13, 26, s, g, (x, y))
         lines = [(name, 12.5, INK, True, False)]
         if sub:
@@ -422,7 +425,7 @@ class Pg:
         """Cylinder for the system, with the streams it holds listed inside it."""
         s, tint, wash, deep = HUE[hue]
         style = (f"shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;"
-                 f"size=12;fillColor={tint};strokeColor={s};strokeWidth=1.8;"
+                 f"size=12;fillColor={tint};strokeColor={s};strokeWidth={BORDER};"
                  f"fontFamily={FONT};fontSize=13;fontColor={INK};verticalAlign=top;"
                  f"spacingTop=8;")
         lines = [(name, 13.5, INK, True, False)]
@@ -432,9 +435,9 @@ class Pg:
         ry = 12
         self.svg.append(f'<path d="M {x} {y+ry} A {w/2} {ry} 0 0 1 {x+w} {y+ry} L {x+w} '
                         f'{y+h-ry} A {w/2} {ry} 0 0 1 {x} {y+h-ry} Z" fill="{tint}" '
-                        f'stroke="{s}" stroke-width="1.8"/>')
+                        f'stroke="{s}" stroke-width="{BORDER}"/>')
         self.svg.append(f'<path d="M {x} {y+ry} A {w/2} {ry} 0 0 0 {x+w} {y+ry}" fill="none" '
-                        f'stroke="{s}" stroke-width="1.8"/>')
+                        f'stroke="{s}" stroke-width="{BORDER}"/>')
         self.icon(ic, x + w / 2 - 21, y + 32, 42)
         cy = y + 82
         self._stack(x + w / 2, cy + 8, [segs(l[0], l[1], l[2], l[3]) for l in lines])
@@ -454,16 +457,16 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         lines = self._lines(title, (sub,), tsize, hue)
         style = (f"shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;"
-                 f"size=12;fillColor={tint};strokeColor={s};strokeWidth=1.8;"
+                 f"size=12;fillColor={tint};strokeColor={s};strokeWidth={BORDER};"
                  f"fontFamily={FONT};fontSize={tsize};fontColor={INK};verticalAlign=middle;"
                  + (f"spacingTop=26;" if (ic or glyph) else ""))
         cid = self.cell("<br/>".join(fnt_segs(l) for l in lines), style, x, y, w, h)
         ry = 12
         self.svg.append(f'<path d="M {x} {y+ry} A {w/2} {ry} 0 0 1 {x+w} {y+ry} L {x+w} '
                         f'{y+h-ry} A {w/2} {ry} 0 0 1 {x} {y+h-ry} Z" fill="{tint}" '
-                        f'stroke="{s}" stroke-width="1.8"/>')
+                        f'stroke="{s}" stroke-width="{BORDER}"/>')
         self.svg.append(f'<path d="M {x} {y+ry} A {w/2} {ry} 0 0 0 {x+w} {y+ry}" fill="none" '
-                        f'stroke="{s}" stroke-width="1.8"/>')
+                        f'stroke="{s}" stroke-width="{BORDER}"/>')
         # icon and text share the barrel: icon on top, text under it, both centred
         isz = 44 if (ic or glyph) else 0
         text_h = sum(max(g[1] for g in l) * 1.34 for l in lines)
@@ -482,23 +485,23 @@ class Pg:
         if stack:
             for o in (8, 4):
                 self.cell("", f"shape=note;html=1;size=12;fillColor={WHITE};strokeColor={s};"
-                              f"strokeWidth=1.3;", x + o, y - o, w, h)
+                              f"strokeWidth={FOLD};", x + o, y - o, w, h)
                 self.svg.append(f'<path d="M {x+o} {y-o} L {x+o+w-12} {y-o} L {x+o+w} {y-o+12} '
                                 f'L {x+o+w} {y-o+h} L {x+o} {y-o+h} Z" fill="{WHITE}" '
-                                f'stroke="{s}" stroke-width="1.3"/>')
+                                f'stroke="{s}" stroke-width="{FOLD}"/>')
         lines = [segs(title, tsize, INK, True, mono_title, deep)]
         for e in (sub, sub2):
             if e:
                 lines.append(segs(e, 10.4, SUB, False, False, deep))
         style = (f"shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;darkOpacity=0.05;"
-                 f"size=14;fillColor={tint};strokeColor={s};strokeWidth=1.8;"
+                 f"size=14;fillColor={tint};strokeColor={s};strokeWidth={BORDER};"
                  f"fontFamily={FONT};fontSize={tsize};fontColor={INK};")
         cid = self.cell("<br/>".join(fnt_segs(l) for l in lines), style, x, y, w, h)
         k = 14
         self.svg.append(f'<path d="M {x} {y} L {x+w-k} {y} L {x+w} {y+k} L {x+w} {y+h} '
-                        f'L {x} {y+h} Z" fill="{tint}" stroke="{s}" stroke-width="1.8"/>')
+                        f'L {x} {y+h} Z" fill="{tint}" stroke="{s}" stroke-width="{BORDER}"/>')
         self.svg.append(f'<path d="M {x+w-k} {y} L {x+w-k} {y+k} L {x+w} {y+k}" fill="none" '
-                        f'stroke="{s}" stroke-width="1.3"/>')
+                        f'stroke="{s}" stroke-width="{FOLD}"/>')
         self._stack(x + w / 2, y + h / 2, lines)
         return cid
 
@@ -506,8 +509,8 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         g = self.group(x, y, w, h)
         self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=9;html=1;fillColor={tint};"
-                      f"strokeColor={s};strokeWidth=1.8;", 0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, tint, s, 1.8, rx=9)
+                      f"strokeColor={s};strokeWidth={BORDER};", 0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, tint, s, BORDER, rx=9)
         self.icon("s3", w / 2 - 20, 14, 40, g, (x, y))
         lines = self._lines(title, (sub,), 12.5, hue)
         self.cell("<br/>".join(fnt_segs(l) for l in lines),
@@ -523,7 +526,7 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         h = 34 + len(code_lines) * 16 + 12
         style = (f"shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;darkOpacity=0.05;"
-                 f"size=14;fillColor={tint};strokeColor={s};strokeWidth=1.8;align=left;"
+                 f"size=14;fillColor={tint};strokeColor={s};strokeWidth={BORDER};align=left;"
                  f"verticalAlign=top;spacingLeft=14;spacingTop=8;fontFamily={FONT};"
                  f"fontSize=12;fontColor={INK};")
         body = fnt(title, 12.5, INK, True) + "<br/>" + "<br/>".join(
@@ -531,9 +534,9 @@ class Pg:
         cid = self.cell(body, style, x, y, w, h)
         k = 14
         self.svg.append(f'<path d="M {x} {y} L {x+w-k} {y} L {x+w} {y+k} L {x+w} {y+h} '
-                        f'L {x} {y+h} Z" fill="{tint}" stroke="{s}" stroke-width="1.8"/>')
+                        f'L {x} {y+h} Z" fill="{tint}" stroke="{s}" stroke-width="{BORDER}"/>')
         self.svg.append(f'<path d="M {x+w-k} {y} L {x+w-k} {y+k} L {x+w} {y+k}" fill="none" '
-                        f'stroke="{s}" stroke-width="1.3"/>')
+                        f'stroke="{s}" stroke-width="{FOLD}"/>')
         self.t(x + 14, y + 22, title, 12.5, INK, True, anchor="start")
         for i, l in enumerate(code_lines):
             self.t(x + 14, y + 44 + i * 16, l, 10.5, deep, anchor="start", mono=True)
@@ -554,13 +557,13 @@ class Pg:
             self.text(x + 2, y - 26, max(w, 300), title, size=11.5, color=deep, bold=True,
                       align="left", h=18)
         # frame
-        self.cell("", f"rounded=0;html=1;fillColor={WHITE};strokeColor={s};strokeWidth=1.6;",
+        self.cell("", f"rounded=0;html=1;fillColor={WHITE};strokeColor={s};strokeWidth={BORDER};",
                   0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, WHITE, s, 1.6, rx=2)
+        self.r(x, y, w, h, WHITE, s, BORDER, rx=2)
         # header band
-        self.cell("", f"rounded=0;html=1;fillColor={tint};strokeColor={s};strokeWidth=1.6;",
+        self.cell("", f"rounded=0;html=1;fillColor={tint};strokeColor={s};strokeWidth={BORDER};",
                   0, 0, w, hh, g, (x, y))
-        self.r(x, y, w, hh, tint, s, 1.6, rx=2)
+        self.r(x, y, w, hh, tint, s, BORDER, rx=2)
         cx = 0
         for i, c in enumerate(cols):
             self.cell(fnt(c, 10.5, deep, True, i in mono_cols),
@@ -570,19 +573,21 @@ class Pg:
             self.t(x + cx + 8, y + hh / 2 + 3.6, c, 10.5, deep, True, anchor="start",
                    mono=(i in mono_cols))
             cx += widths[i]
-        # rows
+        # rows: fills and dividers stop at the inner edge of the outline
+        b = BORDER / 2
         for r_i, row in enumerate(rows):
             ry = hh + r_i * rh
             rhue = mark.get(r_i)
             rf = HUE[rhue][1] if rhue else WHITE
             if rhue:
                 self.cell("", f"rounded=0;html=1;fillColor={rf};strokeColor=none;",
-                          1, ry, w - 2, rh, g, (x, y))
-                self.r(x + 1, y + ry, w - 2, rh, rf, "none", 0, rx=0)
-            self.cell("", f"shape=line;strokeColor=#DEE5EE;strokeWidth=1;fillColor=none;",
-                      0, ry, w, 1, g, (x, y))
-            self.svg.append(f'<line x1="{x}" y1="{y+ry}" x2="{x+w}" y2="{y+ry}" '
-                            f'stroke="#DEE5EE" stroke-width="1"/>')
+                          b, ry + b, w - 2 * b, rh - 2 * b, g, (x, y))
+                self.r(x + b, y + ry + b, w - 2 * b, rh - 2 * b, rf, "none", 0, rx=0)
+            if r_i:  # the header band already draws the line above the first row
+                self.cell("", f"shape=line;strokeColor=#DEE5EE;strokeWidth=1;fillColor=none;",
+                          b, ry, w - 2 * b, 1, g, (x, y))
+                self.svg.append(f'<line x1="{x+b}" y1="{y+ry}" x2="{x+w-b}" y2="{y+ry}" '
+                                f'stroke="#DEE5EE" stroke-width="1"/>')
             cx = 0
             for c_i, cellv in enumerate(row):
                 tc = HUE[rhue][3] if rhue else INK
@@ -598,8 +603,8 @@ class Pg:
         for wd in widths[:-1]:
             cx += wd
             self.cell("", f"shape=line;direction=north;strokeColor=#DEE5EE;strokeWidth=1;"
-                          f"fillColor=none;", cx, 0, 1, h, g, (x, y))
-            self.svg.append(f'<line x1="{x+cx}" y1="{y}" x2="{x+cx}" y2="{y+h}" '
+                          f"fillColor=none;", cx, b, 1, h - 2 * b, g, (x, y))
+            self.svg.append(f'<line x1="{x+cx}" y1="{y+b}" x2="{x+cx}" y2="{y+h-b}" '
                             f'stroke="#DEE5EE" stroke-width="1"/>')
         if note:
             self.text(x + 2, y + h + 7, max(w, 300), note, size=10.4, color=SUB, align="left")
@@ -615,8 +620,8 @@ class Pg:
         h = head + body
         g = self.group(x, y, w, h)
         self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=8;html=1;fillColor={WHITE};"
-                      f"strokeColor={s};strokeWidth=1.8;", 0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, WHITE, s, 1.8, rx=8)
+                      f"strokeColor={s};strokeWidth={BORDER};", 0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, WHITE, s, BORDER, rx=8)
         # header
         self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=8;html=1;fillColor={s};"
                       f"strokeColor=none;", 0, 0, w, head, g, (x, y))
@@ -629,7 +634,7 @@ class Pg:
         self.t(x + 14, y + 39, name, 14, WHITE, True, anchor="start")
         # <I> corner badge
         self.cell(fnt("I", 12, s, True),
-                  f"ellipse;html=1;fillColor={WHITE};strokeColor={WHITE};strokeWidth=1.6;"
+                  f"ellipse;html=1;fillColor={WHITE};strokeColor={WHITE};strokeWidth={BORDER};"
                   f"fontFamily={FONT};fontSize=12;fontColor={s};fontStyle=1;",
                   w - 40, 13, 26, 26, g, (x, y))
         self.svg.append(f'<circle cx="{x+w-27}" cy="{y+26}" r="13" fill="{WHITE}"/>')
@@ -659,10 +664,10 @@ class Pg:
     def lollipop(self, x, y, label=None, hue="olake", r=9):
         """Provided-interface ball. Returns id anchored on the ball."""
         s, tint, wash, deep = HUE[hue]
-        cid = self.cell("", f"ellipse;html=1;fillColor={WHITE};strokeColor={s};strokeWidth=2;",
+        cid = self.cell("", f"ellipse;html=1;fillColor={WHITE};strokeColor={s};strokeWidth={BORDER};",
                         x - r, y - r, 2 * r, 2 * r)
         self.svg.append(f'<circle cx="{x}" cy="{y}" r="{r}" fill="{WHITE}" stroke="{s}" '
-                        f'stroke-width="2"/>')
+                        f'stroke-width="{BORDER}"/>')
         if label:
             self.text(x - 90, y - r - 24, 180, label, size=10.5, color=deep, bold=True, h=16)
         return cid
@@ -672,10 +677,10 @@ class Pg:
         s, tint, wash, deep = HUE[hue]
         sweep = 1 if facing == "left" else 0
         style = (f"shape=requires;html=1;direction={'west' if facing=='left' else 'east'};"
-                 f"strokeColor={s};strokeWidth=2;fillColor=none;")
+                 f"strokeColor={s};strokeWidth={BORDER};fillColor=none;")
         cid = self.cell("", style, x - r, y - r, 2 * r, 2 * r)
         self.svg.append(f'<path d="M {x} {y-r} A {r} {r} 0 0 {sweep} {x} {y+r}" fill="none" '
-                        f'stroke="{s}" stroke-width="2"/>')
+                        f'stroke="{s}" stroke-width="{BORDER}"/>')
         return cid
 
     # ------------------------------------------------ log tape
@@ -688,38 +693,49 @@ class Pg:
         w = w or cw * n
         cw = w / n
         g = self.group(x, y, w + 22, h)
-        self.cell("", f"rounded=1;absoluteArcSize=1;arcSize=6;html=1;fillColor={WHITE};"
-                      f"strokeColor={s};strokeWidth=1.8;", 0, 0, w, h, g, (x, y))
-        self.r(x, y, w, h, WHITE, s, 1.8, rx=6)
+        box = "rounded=1;absoluteArcSize=1;arcSize=6;html=1;"
+        self.cell("", f"{box}fillColor={WHITE};strokeColor=none;", 0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, WHITE, "none", 0, rx=6)
+        # a coloured cell is filled edge to edge; at either end of the log it keeps the
+        # rounded corners, so square off only the half that faces the next cell
+        for i, mh in mark.items():
+            x0, x1 = i * cw, (i + 1) * cw
+            first, last = i == 0, i == n - 1
+            fills = [(x0, x1, 6 if first or last else 0)]
+            if first != last:
+                mid = (x0 + x1) / 2
+                fills.append((mid, x1, 0) if first else (x0, mid, 0))
+            for fx0, fx1, rx in fills:
+                self.cell("", f"{box if rx else 'rounded=0;html=1;'}fillColor={HUE[mh][1]};"
+                              f"strokeColor=none;", fx0, 0, fx1 - fx0, h, g, (x, y))
+                self.r(x + fx0, y, fx1 - fx0, h, HUE[mh][1], "none", 0, rx=rx)
+        # separators match the outline and meet it; the outline goes last, over the fills
+        for i in range(1, n):
+            self.cell("", f"shape=line;direction=north;strokeColor={s};strokeWidth={BORDER};"
+                          f"fillColor=none;", i * cw - 0.5, 0, 1, h, g, (x, y))
+            self.svg.append(f'<line x1="{x+i*cw}" y1="{y}" x2="{x+i*cw}" y2="{y+h}" '
+                            f'stroke="{s}" stroke-width="{BORDER}"/>')
+        self.cell("", f"{box}fillColor=none;strokeColor={s};strokeWidth={BORDER};",
+                  0, 0, w, h, g, (x, y))
+        self.r(x, y, w, h, "none", s, BORDER, rx=6)
         for i, c in enumerate(cells):
-            mh = mark.get(i)
-            if mh:
-                mf = HUE[mh][1]
-                self.cell("", f"rounded=0;html=1;fillColor={mf};strokeColor=none;",
-                          i * cw + 1.5, 1.5, cw - 3, h - 3, g, (x, y))
-                self.r(x + i * cw + 1.5, y + 1.5, cw - 3, h - 3, mf, "none", 0, rx=3)
-            if i:
-                self.cell("", f"shape=line;direction=north;strokeColor=#D5DEE9;"
-                              f"strokeWidth=1.1;fillColor=none;", i * cw, 3, 1, h - 6, g, (x, y))
-                self.svg.append(f'<line x1="{x+i*cw}" y1="{y+3}" x2="{x+i*cw}" y2="{y+h-3}" '
-                                f'stroke="#D5DEE9" stroke-width="1.1"/>')
             if c:
-                tc = HUE[mh][3] if mh else INK
+                tc = HUE[mark[i]][3] if mark.get(i) else INK
                 self.cell(fnt(c, 10.5, tc, True, True),
                           f"text;html=1;align=center;verticalAlign=middle;fontFamily={MONO};"
                           f"fontSize=10.5;fontColor={tc};", i * cw, 0, cw, h, g, (x, y))
                 self.t(x + i * cw + cw / 2, y + h / 2 + 3.7, c, 10.5, tc, True, mono=True)
         if tail:
             self.cell("", f"triangle;html=1;fillColor={s};strokeColor=none;",
-                      w + 5, h / 2 - 7, 12, 14, g, (x, y))
-            self.svg.append(f'<path d="M {x+w+5} {y+h/2-7} L {x+w+17} {y+h/2} L {x+w+5} '
-                            f'{y+h/2+7} Z" fill="{s}"/>')
+                      w + 5, h / 2 - 4.5, 8, 9, g, (x, y))
+            self.svg.append(f'<path d="M {x+w+5} {y+h/2-4.5} L {x+w+13} {y+h/2} L {x+w+5} '
+                            f'{y+h/2+4.5} Z" fill="{s}"/>')
         if pin is not None:
             px = w * pin
             self.cell("", f"shape=line;direction=north;strokeColor={HUE['amber'][0]};"
-                          f"strokeWidth=2.4;fillColor=none;", px, -6, 1, h + 12, g, (x, y))
+                          f"strokeWidth=1.2;fillColor=none;", px - 0.5, -6, 1, h + 12, g, (x, y))
             self.svg.append(f'<line x1="{x+px}" y1="{y-6}" x2="{x+px}" y2="{y+h+6}" '
-                            f'stroke="{HUE["amber"][0]}" stroke-width="2.4"/>')
+                            f'stroke="{HUE["amber"][0]}" stroke-width="1.2"/>')
             self.cell(fnt("⚑", 13, HUE["amber"][0], True),
                       f"text;html=1;align=center;verticalAlign=middle;fontFamily={FONT};"
                       f"fontSize=13;fontColor={HUE['amber'][0]};", px - 10, -26, 20, 18,
@@ -745,11 +761,11 @@ class Pg:
         if state == "retry":
             text = (text + " ↻").strip()
         style = (f"rounded=1;absoluteArcSize=1;arcSize=6;whiteSpace=wrap;html=1;fillColor={f};"
-                 f"strokeColor={s};strokeWidth=1.6;fontFamily={FONT};fontSize={tsize};"
+                 f"strokeColor={s};strokeWidth={BORDER};fontFamily={FONT};fontSize={tsize};"
                  f"fontColor={tc};fontStyle=1;")
         cid = self.cell(text, style, x, y, w, h, parent, off)
         ax, ay = x + off[0], y + off[1]
-        self.r(ax, ay, w, h, f, s, 1.6, rx=6)
+        self.r(ax, ay, w, h, f, s, BORDER, rx=6)
         if text:
             self.t(ax + w / 2, ay + h / 2 + tsize * 0.36, text, tsize, tc, True)
         return cid
@@ -768,10 +784,10 @@ class Pg:
     def badge(self, x, y, glyph, hue="rose", r=12):
         s, tint, wash, deep = HUE[hue]
         cid = self.cell(glyph, f"ellipse;html=1;fillColor={tint};strokeColor={s};"
-                               f"strokeWidth=1.6;fontFamily={FONT};fontSize=13;"
+                               f"strokeWidth={BORDER};fontFamily={FONT};fontSize=13;"
                                f"fontColor={deep};fontStyle=1;", x - r, y - r, 2 * r, 2 * r)
         self.svg.append(f'<circle cx="{x}" cy="{y}" r="{r}" fill="{tint}" stroke="{s}" '
-                        f'stroke-width="1.6"/>')
+                        f'stroke-width="{BORDER}"/>')
         self.t(x, y + 4.6, glyph, 13, deep, True)
         return cid
 
@@ -779,11 +795,11 @@ class Pg:
              off=(0, 0)):
         s, tint, wash, deep = HUE[hue]
         style = (f"rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor={tint};"
-                 f"strokeColor={s};strokeWidth=1.6;fontFamily={MONO if mono else FONT};"
+                 f"strokeColor={s};strokeWidth={BORDER};fontFamily={MONO if mono else FONT};"
                  f"fontSize={tsize};fontColor={deep};fontStyle=1;")
         cid = self.cell(text, style, x, y, w, h, parent, off)
         ax, ay = x + off[0], y + off[1]
-        self.r(ax, ay, w, h, tint, s, 1.6, rx=h / 2)
+        self.r(ax, ay, w, h, tint, s, BORDER, rx=h / 2)
         self.t(ax + w / 2, ay + h / 2 + tsize * 0.36, text, tsize, deep, True, mono=mono)
         return cid
 
@@ -805,13 +821,13 @@ class Pg:
             if loff is None:
                 loff = -13
         style = (f"html=1;edgeStyle=none;rounded=1;"
-                 + ("endArrow=blockThin;endFill=1;endSize=8;" if arrow else "endArrow=none;")
+                 + (f"endArrow=blockThin;endFill=1;endSize={HEAD};" if arrow else "endArrow=none;")
                  + f"strokeWidth={width};strokeColor={color};fontFamily={FONT};fontSize=11;"
                  f"fontColor={fc};labelBackgroundColor=none;verticalAlign=bottom;")
         if dashed:
             style += "dashed=1;dashPattern=6 4;"
         if both:
-            style += "startArrow=blockThin;startFill=1;startSize=8;"
+            style += f"startArrow=blockThin;startFill=1;startSize={HEAD};"
         if exit:
             style += f"exitX={exit[0]};exitY={exit[1]};exitDx=0;exitDy=0;"
         if entry:
@@ -857,9 +873,9 @@ class Pg:
 
     def write_svg(self):
         marks = "".join(
-            f'<marker id="ar{c[1:]}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" '
-            f'markerHeight="6.5" orient="auto-start-reverse">'
-            f'<path d="M 0 0 L 10 5 L 0 10 z" fill="{c}"/></marker>'
+            f'<marker id="ar{c[1:]}" viewBox="0 0 12 8" refX="11.4" refY="4" markerWidth="{HEAD}" '
+            f'markerHeight="{HEAD*2/3:.2f}" markerUnits="userSpaceOnUse" orient="auto-start-reverse">'
+            f'<path d="M 0 0 L 12 4 L 0 8 z" fill="{c}"/></marker>'
             for c in {EDGE, HUE["amber"][0], HUE["green"][0], HUE["rose"][0], "#94A3B8",
                       HUE["olake"][0]})
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.W}" height="{self.H}" '
@@ -957,12 +973,12 @@ def p02():
                                   "StreamChanges()", "PostCDC()"])],
         note="drivers/abstract · the whole per-source contract")
     ball = p.lollipop(400, 366, hue="olake")
-    p.edge(None, ball, pa=(298, 366), pb=(391, 366), arrow=False, sw=2)
-    p.edge(None, iface, pa=(409, 366), pb=(514, 366), arrow=False, sw=2)
+    p.edge(None, ball, pa=(298, 366), pb=(391, 366), arrow=False)
+    p.edge(None, iface, pa=(409, 366), pb=(514, 366), arrow=False)
     p.text(320, 316, 160, "implements", size=10.5, color=HUE["olake"][3], bold=True, h=16)
     sock = p.socket(1030, 366, hue="olake")
-    p.edge(None, None, pa=(946, 366), pb=(1016, 366), arrow=False, sw=2)
-    p.edge(None, None, pa=(1046, 366), pb=(1118, 366), arrow=False, sw=2)
+    p.edge(None, None, pa=(946, 366), pb=(1016, 366), arrow=False)
+    p.edge(None, None, pa=(1046, 366), pb=(1118, 366), arrow=False)
     p.text(970, 316, 150, "uses", size=10.5, color=HUE["olake"][3], bold=True, h=16)
     p.zone(1120, 116, 546, 524, "Sync engine", "written once, shared by all eight",
            hue="olake")
@@ -1003,9 +1019,9 @@ def p03():
         ty = y0 + 27 + lo * 25
         by = y0 + 27 + hi * 25
         p.svg.append(f'<path d="M {x0+310} {ty+3} h 8 v {by-ty-6} h -8" fill="none" '
-                     f'stroke="#8A9AB0" stroke-width="1.3"/>')
+                     f'stroke="#8A9AB0" stroke-width="{BORDER}"/>')
         p.cell("", f"shape=curlyBracket;direction=north;html=1;strokeColor=#8A9AB0;"
-                   f"strokeWidth=1.3;fillColor=none;rounded=1;", x0 + 308, ty + 3, 10, by - ty - 6)
+                   f"strokeWidth={BORDER};fillColor=none;rounded=1;", x0 + 308, ty + 3, 10, by - ty - 6)
         p.text(x0 + 324, (ty + by) / 2 - 9, 120, lab, size=10.5, color=SUB, align="left", h=18)
     p.text(56, 350, 304, "chunk boundaries come from cheap metadata — CTID ranges, key ranges, "
                          "splitVector. No data is scanned to plan them.", size=10.5, align="left")
@@ -1185,9 +1201,9 @@ def p07():
     xs = [180, 508, 836, 1164, 1492]
     ow = HUE["amber"]
     p.cell("", f"rounded=1;absoluteArcSize=1;arcSize=8;html=1;fillColor={ow[1]};"
-               f"strokeColor={ow[0]};strokeWidth=1.4;dashed=1;dashPattern=6 4;",
+               f"strokeColor={ow[0]};strokeWidth={BORDER};dashed=1;dashPattern=6 4;",
            800, BY - 17, 528, 34)
-    p.r(800, BY - 17, 528, 34, ow[1], ow[0], 1.4, rx=8, dash=True)
+    p.r(800, BY - 17, 528, 34, ow[1], ow[0], BORDER, rx=8, dash=True)
     p.text(864, BY - 46, 400, "overlap window — inserts deduplicated", size=10.8,
            color=ow[3], bold=True)
     gw = HUE["green"]
@@ -1195,7 +1211,7 @@ def p07():
                f"strokeColor=none;", 1336, BY - 17, 330, 34)
     p.r(1336, BY - 17, 330, 34, gw[1], "none", 0, rx=8)
     p.text(1360, BY - 46, 300, "steady state — plain appends", size=10.8, color=gw[3], bold=True)
-    p.edge(None, None, pa=(90, BY), pb=(1670, BY), sw=2.4)
+    p.edge(None, None, pa=(90, BY), pb=(1670, BY), sw=0.6)
     labels = [("PreCDC pins the position", "LSN · binlog coords · resume token"),
               ("Chunked full load", "parallel, resumable"),
               ("Replay from the pin", "every mid-load change arrives"),
@@ -1205,11 +1221,11 @@ def p07():
         p.disc(x, BY, i + 1)
         p.text(x - 150, BY + 34, 300, t, size=13.5, color=INK, bold=True, h=20)
         p.text(x - 150, BY + 57, 300, s, size=11, h=18)
-    p.logtape(96, 232, ["K1:I", "K2:U", ""], cw=56, pin=0.66, pin_label="pinned here")
+    p.logtape(96, 232, ["K1:I", "K2:U", ""], cw=56, pin=2 / 3, pin_label="pinned here")
     for j, s in enumerate(["done", "done", "inflight", "pending"]):
         p.chunk(424 + j * 44, 246, s, "", w=40, h=26)
     p.text(404, 288, 200, "chunks run", size=10.4, h=16)
-    p.logtape(756, 232, ["K1:I", "K2:U", "K9:I"], cw=56, pin=0.02, mark={2: "amber"})
+    p.logtape(756, 232, ["K1:I", "K2:U", "K9:I"], cw=56, pin=0, mark={2: "amber"})
     p.text(748, 288, 200, "replayed from ⚑", size=10.4, h=16)
     p.chip(1092, 240, 76, 30, "op i", hue="amber")
     p.chip(1180, 240, 92, 30, "upsert", hue="white")
@@ -1334,7 +1350,7 @@ def p10():
            hue="green")
     p.filenote(96, 202, 284, 92, "Data files", "new rows, Iceberg-compliant", "Parquet",
                hue="white", stack=True)
-    p.filenote(96, 320, 284, 92, "Delete files", "equality deletes", "positional deletes",
+    p.filenote(96, 320, 284, 92, "Delete files", "equality deletes · positional deletes", "deletion vectors",
                hue="white", stack=True)
     p.node(96, 438, 284, 86, "olake_2pc", "committed thread IDs · last log",
            "position · dedup_inserts", hue="amber", tsize=12.5, glyph="state")
@@ -1371,12 +1387,20 @@ def p11():
     p.zone(56, 140, 500, 420, "Go process", "the data path", hue="olake")
     p.icon("go", 480, 166, 40)
     g = [("Arrow record batches", "readers push · buffers flush at 10 000", "buffer"),
-         ("Iceberg-compliant Parquet", "correct field IDs · partition-aware", "file"),
-         ("Rolling writers", "data 512 MB · delete 64 MB · per partition", "chunks")]
+         ("Iceberg-compliant Parquet", "correct field IDs · partition-aware", "file")]
     gid = [p.component(94, 214 + i * 108, 424, 74, t, s, hue="olake", on_wash=True, glyph=gl)
            for i, (t, s, gl) in enumerate(g)]
+    rw = p.component(94, 430, 214, 74, "Rolling writers", "data 512 MB · delete 64 MB",
+                     "per partition", hue="olake", on_wash=True, glyph="chunks")
+    ix = p.cylinder(352, 406, 166, 146, "", hue="amber")
+    p.datatable(363, 456, ["_olake_id", "file", "pos"],
+                [["a3f1…", "0", "0"], ["b7c2…", "2", "0"], ["e91d…", "0", "1"]], [70, 40, 34],
+                title="Row index", hue="amber", mono_cols=(0, 1, 2), rh=20, hh=24)
     p.edge(gid[0], gid[1], exit=(0.5, 1), entry=(0.5, 0))
-    p.edge(gid[1], gid[2], exit=(0.5, 1), entry=(0.5, 0))
+    p.edge(gid[1], rw, pa=(201, 396), pb=(201, 430), exit=(0.252, 1), entry=(0.5, 0))
+    p.edge(rw, ix, kind="meta", pa=(308, 467), pb=(352, 467), exit=(1, 0.5), entry=(0, 0.418), both=True)
+    p.text(94, 512, 214, "the index gives positional deletes and deletion vectors their position",
+           size=10.8, h=32)
     p.zone(750, 140, 500, 420, "Shared JVM sidecar", "catalog & commit", hue="olake")
     p.icon("java", 1174, 166, 40)
     j = [("Apache Iceberg Java library", "the official implementation", "commit"),
@@ -1421,7 +1445,7 @@ def p00():
     p.text(252, 390, 176, "vendor card (lists only)", size=10.4, h=16)
     p.component(470, 296, 186, 56, "Reader", "OLake process", glyph="log")
     p.text(462, 390, 200, "UML component", size=10.4, h=16)
-    p.logtape(700, 306, ["K1:I", "K2:U", "K3:D"], cw=54, pin=0.62)
+    p.logtape(700, 306, ["K1:I", "K2:U", "K3:D"], cw=54, pin=2 / 3)
     p.text(690, 390, 200, "change log + pin", size=10.4, h=16)
     p.filenote(940, 292, 150, 66, "state.json", "chunk lists", hue="amber")
     p.text(936, 390, 158, "state file", size=10.4, h=16)
@@ -1471,10 +1495,10 @@ def p00():
     p.interface(56, 684, 330, "DriverInterface",
                 [("full load", ["GetOrSplitChunks()", "ChunkIterator()"])])
     p.lollipop(470, 736, hue="olake")
-    p.edge(None, None, pa=(430, 736), pb=(461, 736), arrow=False, sw=2)
+    p.edge(None, None, pa=(430, 736), pb=(461, 736), arrow=False)
     p.text(420, 762, 130, "provided", size=10, h=14)
     p.socket(560, 736, hue="olake")
-    p.edge(None, None, pa=(575, 736), pb=(620, 736), arrow=False, sw=2)
+    p.edge(None, None, pa=(575, 736), pb=(620, 736), arrow=False)
     p.text(516, 762, 130, "required", size=10, h=14)
     p.text(56, 826, 560, "an interface box lists real method names with (); a ball means "
                          "“implements” and a socket means “uses”", size=10.4,
@@ -1488,7 +1512,7 @@ def p00():
     ey = 690
     for i, (k, lab) in enumerate([("data", "data flow — solid slate"),
                                   ("meta", "state & metadata — dashed amber"),
-                                  ("commit", "atomic commit — bold green"),
+                                  ("commit", "atomic commit — solid green"),
                                   ("error", "failure path — red, sparingly")]):
         p.edge(None, None, pa=(1060, ey + i * 34), pb=(1240, ey + i * 34), kind=k)
         p.text(1256, ey + i * 34 - 10, 400, lab, size=11, align="left", h=20)
@@ -1501,8 +1525,8 @@ def p00():
     p.sectionlabel(700, 896, "RULES")
     rules = [
         "1  One meaning per shape and colour — on every page, without exception.",
-        "2  Flow reads left → right; stacks read top → bottom. Never both at once.",
-        "3  Solid = data, dashed amber = state, bold green = commit. Label arrows with verbs.",
+        "2  Always source, then OLake, then destination: left → right, or top → bottom in a stack. Never both at once.",
+        "3  Slate = data, dashed amber = state, green = commit. Label arrows with verbs.",
         "4  Real values in every shape: ctid ranges, LSNs, id 2 · Bob. Never lorem boxes.",
         "5  Vendor marks identify systems; the shape still carries the meaning.",
         "6  ≤ 12 primary nodes per page. Split rather than shrink the type.",
@@ -1541,7 +1565,7 @@ def make_library():
           [["1", "Alice", "r"], ["2", "Bob", "c"]], [50, 104, 90], hue="green",
           mono_cols=(0, 2), mark={1: "green"}), 244, 77)
     entry("Change log tape", lambda q: q.logtape(0, 14, ["K1:I", "K2:U", "K3:D"], cw=54,
-                                                 pin=0.62), 184, 62)
+                                                 pin=2 / 3), 184, 62)
     entry("State file", lambda q: q.filenote(0, 0, 170, 66, "state.json", "chunk lists · cursors"), 170, 66)
     entry("Data files (stacked)", lambda q: q.filenote(0, 10, 150, 62, "data files", "Parquet",
                                                        hue="white", stack=True), 160, 72)
