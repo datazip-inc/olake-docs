@@ -490,6 +490,12 @@ const runbooksSidebar = {
     },
     {
       type: 'category',
+      label: 'AWS DMS',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/aws-dms/cdc-limitations-latency', label: 'CDC limitations and latency' }]
+    },
+    {
+      type: 'category',
       label: 'Apache Iceberg',
       collapsed: false,
       link: { type: 'doc', id: 'runbooks/iceberg/index' },

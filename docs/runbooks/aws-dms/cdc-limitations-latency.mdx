@@ -1,0 +1,510 @@
+---
+title: "AWS DMS CDC limitations and latency by source engine"
+description: "What AWS DMS 3.6.1 drops or changes when it reads PostgreSQL and MySQL changes into S3, the task log line for each, the fix, and what the latency metrics miss."
+sidebar_label: CDC limitations and latency
+unlisted: true
+keywords:
+  - aws dms limitations
+  - aws dms cdc
+  - CDCLatencySource
+  - CDCLatencyTarget
+  - Binary Logging must be enabled for MySQL server
+  - Task error notification received from subtask 0, thread 0
+  - Stop Reason FATAL_ERROR
+  - Failed in resolving configuration
+  - "DELETE operation on table was ignored as it does not have a Primary Key"
+  - "the column data type is LOB and the table has no primary key or unique index"
+  - "Value of column was truncated to 32768 bytes"
+  - Truncation of a column occurred while fetching a value
+  - Truncate/Delete s3 bucket prefix
+  - has been dropped and will be ignored for replication
+  - Unexpected log event type '40' ignored
+  - Reading from source is paused
+  - CdcMaxBatchInterval
+  - LobMaxSize
+  - HandleSourceTableTruncated
+  - REPLICA IDENTITY FULL
+  - ON DELETE CASCADE
+  - binlog_row_image MINIMAL
+runbook:
+  family: aws-dms
+  author: nayan
+  reproduced:
+    date: "2026-12-16"
+    versions:
+      - "AWS DMS 3.6.1 (3.6.1.R4278) on a dms.t3.small replication instance"
+      - "Amazon RDS for PostgreSQL 18.7 (test_decoding plugin) and Amazon RDS for MySQL 8.4.13, both db.t4g.micro"
+      - "Amazon S3 target endpoint, CSV; psql 18.7 and mysql 8.4.13 clients, AWS CLI 2.32.31"
+    lab: labs/runbooks/aws-dms/cdc-limitations-latency
+    summary: "Two AWS DMS 3.6.1 tasks read RDS for PostgreSQL 18.7 and RDS for MySQL 8.4.13 into S3. The MySQL task failed while binary logging was off; a PostgreSQL table without a key lost its text column and deletes, TRUNCATE deleted S3 files, and partitions loaded twice; cascades, MINIMAL row images, statements and compressed transactions lost MySQL changes; values were cut at 32 KB; the latency metrics stayed near 0 while rows waited for their S3 file."
+---
+
+import * as R from '@site/src/components/runbooks';
+
+AWS Database Migration Service (AWS DMS) reads PostgreSQL through logical decoding and MySQL through the binary log, and some kinds of change never reach the target, most of them with only a warning in the task log and the task still `running`. In a run on 16 December 2026, AWS DMS 3.6.1 writing to Amazon S3 dropped the `text` column and the deletes of a PostgreSQL table without a primary key, kept only the new key of a primary key update, deleted a table's files on `TRUNCATE`, cut values at 32 KB, and lost MySQL changes made through a cascade, a minimal row image, statement-based logging or a compressed transaction. Its latency metrics, `CDCLatencySource` and `CDCLatencyTarget`, read 0 to 5 seconds while rows waited up to about a minute for their S3 file.
+
+<R.Byline />
+
+<R.Disclosure />
+
+**The short answer.** Most of these limits leave the task `running`, so look at what each table received and at the warnings in the task log. Then match what you see:
+
+- **`Binary Logging must be enabled for MySQL server` and `Stop Reason FATAL_ERROR`:** binary logging is off. On RDS for MySQL, turn on automated backups. See [Issue 1](#issue-1-the-mysql-task-fails-because-binary-logging-is-off).
+- **A PostgreSQL table without its `text` or `json` columns, or without its deletes:** the table has no primary key. See [Issue 2](#issue-2-a-postgresql-table-without-a-primary-key).
+- **Rows under an old key that never go away:** an update changed a primary key. See [Issue 3](#issue-3-an-update-of-a-primary-key-keeps-only-the-new-key).
+- **A table's files gone from S3, or the rows of a partitioned table twice:** `TRUNCATE`, `DROP TABLE` and partitions. See [Issue 4](#issue-4-truncate-drop-and-partitioned-tables-on-postgresql).
+- **Child rows left in the target on MySQL:** `ON DELETE CASCADE` or `ON UPDATE CASCADE`. See [Issue 5](#issue-5-on-delete-cascade-and-on-update-cascade-on-mysql).
+- **Values cut at 16,384 or 32,768 characters:** `LobMaxSize`. See [Issue 6](#issue-6-large-values-are-cut-off-at-32-kb).
+- **MySQL changes missing, or columns empty, with no error:** `binlog_row_image`, `binlog_format` or transaction compression. See [Issue 7](#issue-7-mysql-settings-that-change-what-the-binary-log-holds).
+- **`CDCLatencySource` and `CDCLatencyTarget` near 0 while the data is late:** the S3 batch interval and open transactions. See [Issue 8](#issue-8-cdclatencysource-and-cdclatencytarget-do-not-show-the-s3-wait).
+- **`Reading from source is paused`:** the lab did not reproduce it. See [Issue 9](#issue-9-reading-from-source-is-paused).
+
+<TLDR title='Key takeaways'>
+
+- On PostgreSQL, a primary key keeps a table whole. Without one, **AWS DMS 3.6.1** dropped the table's `text` column and every delete; adding a key and reloading the table brought both back, and `REPLICA IDENTITY FULL` brought back only the deletes.
+- On an S3 target, `HandleSourceTableTruncated` and `HandleSourceTableDropped` set to `false` kept the files that a source `TRUNCATE` had deleted, and a trigger in place of `ON DELETE CASCADE` put the child deletes into the MySQL binary log and into S3.
+- `CdcMaxBatchInterval` decides how late a change reaches S3: on PostgreSQL up to 61 seconds at the default of 60, and up to 11 seconds at 10. `CDCLatencyTarget` read 0 on the PostgreSQL task throughout, so measure the delay from the files.
+
+</TLDR>
+
+## What you see
+
+The messages and signs the lab got, by source:
+
+| Message or sign | Source | Where it shows | Issue |
+| --- | --- | --- | --- |
+| `Last Error  Failed in resolving configuration. Stop Reason FATAL_ERROR Error Level FATAL` | MySQL | `LastFailureMessage` of the task | [1](#issue-1-the-mysql-task-fails-because-binary-logging-is-off) |
+| `Task error notification received from subtask 0, thread 0, status 1020418` | MySQL | Task log, `TASK_MANAGER`, level `I` | [1](#issue-1-the-mysql-task-fails-because-binary-logging-is-off) |
+| `Error Code [10001] : Binary Logging must be enabled for MySQL server [1020418]` | MySQL | Task log, `SOURCE_CAPTURE` | [1](#issue-1-the-mysql-task-fails-because-binary-logging-is-off) |
+| `Column 'status' was removed from table definition 'lab.events_nopk': the column data type is LOB and the table has no primary key or unique index` | PostgreSQL | Task log at the start of the task | [2](#issue-2-a-postgresql-table-without-a-primary-key) |
+| `DELETE operation on table 'lab.events_nopk' was ignored as it does not have a Primary Key. Any future DELETE operations on that table will also be ignored.` | PostgreSQL | Task log | [2](#issue-2-a-postgresql-table-without-a-primary-key) |
+| A `U` row with the new key, and nothing for the old one | Both | S3 | [3](#issue-3-an-update-of-a-primary-key-keeps-only-the-new-key) |
+| `Truncate/Delete s3 bucket prefix dms-test-rb/lab/scratch/` | PostgreSQL | Task log, `TARGET_APPLY`, level `I` | [4](#issue-4-truncate-drop-and-partitioned-tables-on-postgresql) |
+| Every row of a partitioned table twice after the full load | PostgreSQL | S3 | [4](#issue-4-truncate-drop-and-partitioned-tables-on-postgresql) |
+| `Table 'lab'.'measures' [ID=4] has been dropped and will be ignored for replication.` | PostgreSQL | Task log after a resume | [4](#issue-4-truncate-drop-and-partitioned-tables-on-postgresql) |
+| Child rows still in the target after a cascaded delete | MySQL | S3, and 0 deletes in the table statistics | [5](#issue-5-on-delete-cascade-and-on-update-cascade-on-mysql) |
+| `Value of column 'body' in table 'lab.docs' was truncated to 32768 bytes, actual length: 200000 bytes` | PostgreSQL | Task log | [6](#issue-6-large-values-are-cut-off-at-32-kb) |
+| ``Truncation of a column occurred while fetching a value. Statement: 'SELECT `body` FROM `appdb`.`docs` WHERE `id`=?'`` | MySQL | Task log | [6](#issue-6-large-values-are-cut-off-at-32-kb) |
+| `U,...,1,,minimal`: an unchanged column empty after an update | MySQL, `binlog_row_image` `MINIMAL` | S3 | [7](#issue-7-mysql-settings-that-change-what-the-binary-log-holds) |
+| No row for an `UPDATE` or an `INSERT`, and no log line | MySQL, `binlog_format` `STATEMENT` | S3 and the table statistics | [7](#issue-7-mysql-settings-that-change-what-the-binary-log-holds) |
+| `Unexpected log event type '40' ignored` | MySQL, a compressed transaction | Task log, `SOURCE_CAPTURE` | [7](#issue-7-mysql-settings-that-change-what-the-binary-log-holds) |
+| `CDCLatencyTarget` at 0 while rows wait up to a minute for their S3 file | Both | CloudWatch | [8](#issue-8-cdclatencysource-and-cdclatencytarget-do-not-show-the-s3-wait) |
+
+:::note[Versions on this page]
+The lab ran AWS DMS 3.6.1 (build 3.6.1.R4278 in the task log) on a `dms.t3.small` replication instance in `ap-south-1`, against Amazon RDS for PostgreSQL 18.7 and RDS for MySQL 8.4.13 on `db.t4g.micro`, with one Amazon S3 target endpoint writing CSV files. Each case ran once, on 16 December 2026.
+
+AWS DMS 3.5.4 was not run. On 16 December 2026 it was still the default engine version, with no new instances after 31 January 2027 and an end of life on 31 March 2027, and AWS had not set those dates for 3.6.1 ([release notes](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_ReleaseNotes.html), checked Dec 2026). Both versions support PostgreSQL 17 and 18 and MySQL 8.4 as sources, and neither supports MySQL's compressed transaction payloads ([sources](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.Sources.html), checked Dec 2026).
+:::
+
+## Why it happens
+
+Each limit on this page comes from one of four places: what the source writes to its log, how DMS maps a source type, how the S3 target applies a change, and what the latency metrics measure.
+
+- **PostgreSQL** gives DMS its changes through a logical replication slot. DMS uses the `pglogical` plugin when the extension is installed and `test_decoding` otherwise; the lab's slot had `plugin = test_decoding`. For an update or a delete, the write-ahead log (WAL) carries the old key only when the table has a primary key, and the whole old row only with `REPLICA IDENTITY FULL`.
+- **MySQL** gives DMS its changes through the binary log, which DMS reads every 5 seconds by default (`EventsPollInterval`). DMS sees only the row events MySQL writes there, and MySQL does not write the changes that a foreign key cascades.
+- **Types:** DMS treats PostgreSQL `text` and MySQL `LONGTEXT` as large objects (LOBs). It drops LOB columns from a table without a primary key or unique index, and in limited LOB mode, the default, it cuts each value at `LobMaxSize`, 32 KB.
+- **The S3 target** writes a table's changes to a file when `CdcMaxBatchInterval` (60 seconds) or `CdcMinFileSize` (32,000 KB) is reached, whichever comes first. It applies a source `TRUNCATE` or `DROP TABLE` by deleting the table's objects, because `HandleSourceTableTruncated` and `HandleSourceTableDropped` are on by default ([DDL handling settings](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.DDLHandling.html), checked Dec 2026).
+- **The metrics:** `CDCLatencySource` is "the gap, in seconds, between the last event captured from the source endpoint and current system time stamp of the AWS DMS instance", and `CDCLatencyTarget` is "the gap, in seconds, between the first event timestamp waiting to commit on the target and the current timestamp" ([monitoring](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Monitoring.html), checked Dec 2026). In the run, neither included the time a change waited for its S3 file.
+
+## Confirm the diagnosis
+
+These are the commands of the lab's `confirm` step. Most of these limits leave the task `running`, so start from what the task counted, then read its log.
+
+What each table received. A table whose deletes or updates never arrive shows 0 here while the source changed:
+
+```bash
+aws dms describe-table-statistics --replication-task-arn <task arn> \
+  --query 'TableStatistics[].[SchemaName,TableName,TableState,Inserts,Updates,Deletes,Ddls]' --output table
+```
+
+After the first `pg-cases` changes, `lab.events_nopk` read 1 insert, 1 update and 0 deletes, for one of each on the source. The counts start again from 0 when a task is started or resumed: in the `confirm` step, after several resumes, every PostgreSQL table read 0.
+
+The task log lines that name a change DMS dropped, a column it removed or a value it cut. The log group is `dms-tasks-<replication instance>`, and the stream is `dms-task-<task resource id>`, the last part of the task ARN:
+
+```bash
+aws logs filter-log-events --log-group-name dms-tasks-<replication instance> --log-stream-names dms-task-<task resource id> \
+  --query 'events[].message' --output text | tr '\t' '\n' \
+  | grep -E "DELETE operation on table|was removed from table definition|was truncated|Truncation of a column|TARGET_APPLY.*Truncate/Delete|has been dropped|Binary Logging must|Unexpected log event|doesn't have Primary Key" \
+  | sed -E 's/^[0-9T:-]+ //' | sort | uniq -c | sort -rn
+```
+
+Part of what it printed for the two tasks of the lab:
+
+```text
+   2 [SOURCE_CAPTURE  ]W:  Table 'lab'.'events_nopk' doesn't have Primary Key on source.  (postgres_endpoint_metadata.c:2333)
+   2 [METADATA_MANAGE ]W:  Table 'lab'.'measures' [ID=4] has been dropped and will be ignored for replication.  (metadatamanager.c:4809)
+   1 [TARGET_APPLY    ]I:  Truncate/Delete s3 bucket prefix dms-test-rb/lab/scratch/  (file_imp.c:2309)
+   1 [SOURCE_CAPTURE  ]W:  Value of column 'body' in table 'lab.docs' was truncated to 32768 bytes, actual length: 200000 bytes  (postgres_test_decoding.c:1852)
+   1 [SOURCE_CAPTURE  ]W:  DELETE operation on table 'lab.events_nopk' was ignored as it does not have a Primary Key. Any future DELETE operations on that table will also be ignored.  (postgres_test_decoding.c:1568)
+   1 [SOURCE_CAPTURE  ]W:  Unexpected log event type '40' ignored  (mysql_endpoint_capture.c:3990)
+   1 [SOURCE_CAPTURE  ]E:  Error Code [10001] : Binary Logging must be enabled for MySQL server [1020418]  (mysql_endpoint_capture.c:639)
+```
+
+`Truncate/Delete s3 bucket prefix` lines from `TARGET_LOAD` come from every full load, which empties the folder first. Only the ones from `TARGET_APPLY` come from a change on the source.
+
+On PostgreSQL, the tables without a primary key or unique index, their replica identity (`d` default, `f` full, `n` nothing), and the columns in them that DMS treats as LOBs:
+
+```sql
+SELECT c.oid::regclass AS table_name, c.relreplident,
+       string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ')
+         FILTER (WHERE format_type(a.atttypid, a.atttypmod) IN ('text', 'bytea', 'json', 'jsonb', 'xml')) AS lob_columns
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND (i.indisprimary OR i.indisunique))
+GROUP BY c.oid, c.relreplident;
+```
+
+On a table made for the check, `audit_nopk (id int, payload jsonb, note text)`, it returned `audit_nopk | d | payload jsonb, note text`: two columns a task would remove.
+
+On MySQL, the binary log settings, the foreign keys that cascade, and the changes written as SQL text or as compressed transactions:
+
+```sql
+SHOW VARIABLES WHERE Variable_name IN ('log_bin', 'binlog_format', 'binlog_row_image', 'binlog_transaction_compression');
+SELECT CONSTRAINT_NAME, TABLE_NAME, REFERENCED_TABLE_NAME, UPDATE_RULE, DELETE_RULE
+FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE CONSTRAINT_SCHEMA = 'appdb' AND (UPDATE_RULE = 'CASCADE' OR DELETE_RULE = 'CASCADE');
+```
+
+```bash
+for f in $(mysql -N -B -e "SHOW BINARY LOGS" | awk '{ print $1 }'); do
+  mysql -N -B -e "SHOW BINLOG EVENTS IN '$f'" \
+    | awk -F'\t' '$3 == "Transaction_payload" || ($3 == "Query" && $6 ~ /INSERT|UPDATE|DELETE/) { print $1 "\t" $3 "\t" $6 }'
+done
+```
+
+The lab got `child_ibfk_1 | child | parent | CASCADE | CASCADE`, and these events from the cases of [Issue 7](#issue-7-mysql-settings-that-change-what-the-binary-log-holds). RDS for MySQL started a new binary log file about every 5 minutes, so the loop reads every file:
+
+```text
+mysql-bin-changelog.000016	Query	use `appdb`; UPDATE orders SET status = 'statement' WHERE id = 3
+mysql-bin-changelog.000016	Query	use `appdb`; INSERT INTO orders VALUES (4, 'statement')
+mysql-bin-changelog.000016	Transaction_payload	compression='ZSTD', decompressed_size=203 bytes
+mysql-bin-changelog.000016	Transaction_payload	compression='ZSTD', decompressed_size=228 bytes
+```
+
+For latency, read both metrics per minute. The `ReplicationTaskIdentifier` dimension is the task's resource id, not its name:
+
+```bash
+aws cloudwatch get-metric-statistics --namespace AWS/DMS --metric-name CDCLatencySource \
+  --dimensions Name=ReplicationInstanceIdentifier,Value=<replication instance> Name=ReplicationTaskIdentifier,Value=<task resource id> \
+  --start-time <start> --end-time <end> --period 60 --statistics Average Maximum
+```
+
+With an S3 target, also compare the newest change in the bucket with the clock. In the run that gap was up to the batch interval, and the metrics did not show it.
+
+## Issue 1: The MySQL task fails because binary logging is off
+
+On Amazon RDS for MySQL, binary logging is on only while automated backups are on. With a backup retention period of 0, `log_bin` was `OFF`, and the test connection of the source endpoint still succeeded. The task logged the error at 06:03:28 UTC, still showed `running` 31 seconds later, and showed `failed` at 06:05:24, almost two minutes after the error.
+
+`describe-replication-tasks` gave this as the failure:
+
+```text
+LastFailureMessage: Last Error  Failed in resolving configuration. Stop Reason FATAL_ERROR
+  Error Level FATAL
+```
+
+The task log has the subtask notification at the `I` (information) level, and the cause in the lines from `SOURCE_CAPTURE`:
+
+```text
+[TASK_MANAGER    ]I:  Task error notification received from subtask 0, thread 0, status 1020418  (replicationtask.c:3900)
+[SOURCE_CAPTURE  ]E:  Error Code [10001] : Binary Logging must be enabled for MySQL server [1020418]  (mysql_endpoint_capture.c:639)
+[SOURCE_CAPTURE  ]E:  Errors in MySQL server validation. Follow all prerequisites for 'MySQL as a source in DMS' from https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html or'MySQL as a target in DMS' from https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.MySQL.html  [1020418]  (mysql_endpoint_imp.c:843)
+[TASK_MANAGER    ]E:  Failed while preparing stream component 'st_0_<id>'. [1020418]  (subtask.c:910)
+[TASK_MANAGER    ]E:  Cannot initialize subtask [1020418]  (subtask.c:1404)
+[SOURCE_CAPTURE  ]E:  Stream component 'st_0_<id>' terminated [1020418]  (subtask.c:1688)
+[TASK_MANAGER    ]E:  Task '<id>' encountered a fatal error  (repository.c:5751)
+```
+
+The status, the stop reason and the subtask lines do not name the cause; the `Binary Logging must be enabled` line does. The same log had `SQLite failed to open database ... expression_calc.sqlite` once, at the first task start on the new replication instance, and on no later start.
+
+**Fix:**
+
+1. Turn on automated backups. In the lab the instance was `modifying` for 4 minutes 28 seconds, and then `log_bin` was `ON`:
+
+   ```bash
+   aws rds modify-db-instance --db-instance-identifier <instance> --backup-retention-period 1 --apply-immediately
+   ```
+
+2. Keep the binary logs long enough for a stopped task to resume. AWS says RDS removes them as soon as possible and shows how to keep them for a day ([MySQL as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Dec 2026):
+
+   ```sql
+   CALL mysql.rds_set_configuration('binlog retention hours', 24);
+   ```
+
+3. Start the task again with `reload-target`, because it never finished its full load:
+
+   ```bash
+   aws dms start-replication-task --replication-task-arn <task arn> --start-replication-task-type reload-target
+   ```
+
+**Verify:** `SHOW VARIABLES LIKE 'log_bin';` returns `ON`, the task is `running`, and `describe-table-statistics` shows every table as `Table completed`. In the lab that took 43 seconds from the start.
+
+What happens when a stopped task's binary log file is removed is in the [binlog retention runbook](/docs/runbooks/mysql/binlog-retention-error-1236/#aws-dms).
+
+## Issue 2: A PostgreSQL table without a primary key
+
+`lab.events_nopk` had two columns, `id int` and `status text`, and no primary key or unique index. When the task started, DMS removed the `text` column, which it treats as a LOB:
+
+```text
+[METADATA_MANAGE ]W:  Column 'status' was removed from table definition 'lab.events_nopk': the column data type is LOB and the table has no primary key or unique index  (metadatamanager.c:3337)
+[SOURCE_CAPTURE  ]W:  Table 'lab'.'events_nopk' doesn't have Primary Key on source.  (postgres_endpoint_metadata.c:2333)
+```
+
+The full load file and every change file had only `Op,commit_ts,id`. An insert and an update arrived as rows with the `id` alone, and the first delete was dropped with a warning about all later ones:
+
+```text
+[SOURCE_CAPTURE  ]W:  DELETE operation on table 'lab.events_nopk' was ignored as it does not have a Primary Key. Any future DELETE operations on that table will also be ignored.  (postgres_test_decoding.c:1568)
+```
+
+AWS's PostgreSQL source page says that without a primary key "AWS DMS ignores DELETE and UPDATE record operations for that table" ([PostgreSQL as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.PostgreSQL.html), checked Dec 2026). In the run the update was written, but without the column it changed.
+
+### Fix 1: Add a primary key, then reload the table
+
+```sql
+ALTER TABLE lab.events_nopk ADD PRIMARY KEY (id);
+```
+
+```bash
+aws dms reload-tables --replication-task-arn <task arn> \
+  --tables-to-reload SchemaName=lab,TableName=events_nopk --reload-option data-reload
+```
+
+**Verify:** the reloaded file had `Op,commit_ts,id,status` again, and an update and a delete afterwards arrived as `U,...,5,shipped` and `D,...,4,new`. The same AWS page says that when "the primary key structure is altered during an active replication task, subsequent changes to affected tables are not replicated to the target", which is why the table is reloaded after the `ALTER TABLE`.
+
+### Fix 2: REPLICA IDENTITY FULL, when a key cannot be added
+
+```sql
+ALTER TABLE lab.events_nopk REPLICA IDENTITY FULL;
+```
+
+The next delete arrived as a `D` row, without a stop or a restart of the task, although the earlier warning said every later delete would be ignored. The `status` column stayed out: after the change, and after a reload, DMS still logged `Column 'status' was removed from table definition`. So `FULL` brings back the deletes, not the LOB columns.
+
+`FULL` writes the old value of every column of every updated or deleted row to the WAL, and AWS says it is not supported with the `pglogical` plugin. What a reader receives under each replica identity is in the [replica identity runbook](/docs/runbooks/postgres/replica-identity-toast-columns/).
+
+## Issue 3: An update of a primary key keeps only the new key
+
+On both sources, `UPDATE ... SET id = 10 WHERE id = 1` arrived in S3 as one row with the new key. From the PostgreSQL task:
+
+```text
+Op,commit_ts,id,status
+U,2026-12-16 06:06:52.374572,10,new
+U,2026-12-16 06:06:52.406001,2,paid
+```
+
+Nothing in the output says that the row with key 1 is gone, so a job that merges these files on `id` keeps row 1 and adds row 10. On MySQL the statement was one `Update_rows` event for `appdb.orders`, and with `binlog_row_image` `FULL` MySQL logs "all columns in both the before image and the after image" ([binary logging options](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html), checked Dec 2026). The S3 output carried only the after image.
+
+**Fix:** where a key has to change, change it with a `DELETE` and an `INSERT`, which arrive as a `D` row with the old key and an `I` row with the new one. Otherwise reload the table after such updates. AWS's PostgreSQL page says DMS "ignores an attempt to update a primary key segment" (checked Dec 2026).
+
+## Issue 4: TRUNCATE, DROP and partitioned tables on PostgreSQL
+
+`TRUNCATE lab.scratch` did not arrive as a row. The task counted it as a data definition language (DDL) change and deleted the table's objects in S3, the full load file included:
+
+```text
+[TARGET_APPLY    ]I:  Truncate/Delete s3 bucket prefix dms-test-rb/lab/scratch/  (file_imp.c:2309)
+```
+
+AWS's PostgreSQL page says DMS "supports change processing of TRUNCATE operations for PostgreSQL version 11 and later, starting with AWS DMS version 3.5" (checked Dec 2026). On an S3 target that support meant the files went.
+
+A partitioned table went wrong in more ways. The parent `lab.measures` and its two partitions were all in the task (`table-name: %`), and:
+
+- The full load wrote each row twice: once in `lab/measures/` and once in the folder of its partition.
+- A row inserted through the parent was counted on its partition, `lab.measures_2026_12`, not on the parent.
+- `CREATE TABLE ... PARTITION OF` made DMS load the new partition, and delete the parent's folder and load the parent again.
+- `TRUNCATE` of one partition, and `DETACH PARTITION` followed by `DROP TABLE` of another, deleted their folders, as for `lab.scratch`.
+- After a later stop and resume, DMS logged `Table 'lab'.'measures' [ID=4] has been dropped and will be ignored for replication.` for the parent, which still existed.
+
+DDL statements on the source, plain `ALTER TABLE` included, were often followed by `Given DDL verb  is not [CREATE | ALTER | DELETE]. Skipping ...` and `The DDL statement inside the procedure is not supported. Skipping ...` in the task log. They did not stop the task.
+
+**Fix:** turn off the two DDL handling settings, so that DMS no longer applies a `TRUNCATE` or a `DROP TABLE` to the target, and select either the partitions or the parent of a partitioned table, not both. The lab stopped the task, changed both, and started it with `reload-target`:
+
+```json
+{ "ChangeProcessingDdlHandlingPolicy": { "HandleSourceTableDropped": false, "HandleSourceTableTruncated": false, "HandleSourceTableAltered": true } }
+```
+
+```json
+{
+  "rule-type": "selection", "rule-id": "2", "rule-name": "not-the-partitioned-parent",
+  "object-locator": { "schema-name": "lab", "table-name": "measures" },
+  "rule-action": "exclude"
+}
+```
+
+**Verify:** after the reload the task had no `lab.measures` table, and a row inserted through the parent arrived once, under `lab/measures_2027_01/`. `TRUNCATE lab.scratch` and `TRUNCATE lab.measures_2027_01` then left every object in place, with no `Truncate/Delete` line and 0 DDL changes counted. A truncated table is not emptied in the target either, so record a `TRUNCATE` some other way if consumers need it.
+
+The parent's load file from before the change stayed in S3, because DMS does not touch the folder of a table it no longer selects; delete it yourself.
+
+For a PostgreSQL target, AWS's PostgreSQL page says that selecting the parent "causes data to be duplicated in child tables on the target", and to select the child tables alone (checked Dec 2026).
+
+## Issue 5: ON DELETE CASCADE and ON UPDATE CASCADE on MySQL
+
+`child.parent_id` references `parent.id` with `ON DELETE CASCADE ON UPDATE CASCADE`. Deleting parent 1 removed children 11 and 12 on the source, and changing parent 2 to 20 changed child 21. The task wrote `D` for parent 1 and `U` for parent 20, counted 0 deletes and 0 updates on `child`, and wrote no file for it.
+
+The binary log shows why. These are the row events MySQL 8.4.13 wrote for the two statements:
+
+```text
+Table_map	table_id: 111 (appdb.parent)
+Delete_rows	table_id: 111 flags: STMT_END_F
+Table_map	table_id: 111 (appdb.parent)
+Update_rows	table_id: 111 flags: STMT_END_F
+```
+
+The changes to `child` are not in it, so no reader of the binary log can see them. AWS's MySQL page says the same: "MySQL does not generate binlog events to reflect the cascaded operations on the child tables" (checked Dec 2026).
+
+**Fix:** make the child changes statements that the binary log records. In the lab a `BEFORE DELETE` trigger did it:
+
+```sql
+CREATE TRIGGER parent_trg_delete BEFORE DELETE ON parent_trg
+  FOR EACH ROW DELETE FROM child_trg WHERE parent_id = OLD.id;
+```
+
+**Verify:** `DELETE FROM parent_trg WHERE id = 1` wrote `Delete_rows` events for `appdb.child_trg` and `appdb.parent_trg`, and S3 got `D` rows for children 11 and 12 and for parent 1. Deleting the children in the application before the parent gives the same events. The lab's parameter group set `log_bin_trust_function_creators` to 1, so that the master user could create the trigger once binary logging was on.
+
+For a relational target, AWS's troubleshooting page creates the foreign key on the target table, so that the target cascades the delete itself ([Troubleshooting](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting.html), checked Dec 2026). The lab did not run a relational target.
+
+## Issue 6: Large values are cut off at 32 KB
+
+A task in limited LOB mode, the default, cuts every LOB at `LobMaxSize`, 32 KB. Each source got a row with a 100,000 character value:
+
+| Source | Column | What S3 got | Task log |
+| --- | --- | --- | --- |
+| RDS for PostgreSQL | `text` | 16,384 characters | `Value of column 'body' in table 'lab.docs' was truncated to 32768 bytes, actual length: 200000 bytes` |
+| RDS for MySQL | `LONGTEXT` | 32,768 characters | ``Truncation of a column occurred while fetching a value. Statement: 'SELECT `body` FROM `appdb`.`docs` WHERE `id`=?'`` |
+
+DMS counted the PostgreSQL value as 200,000 bytes, two bytes a character, so the `text` column kept half as many characters as the `LONGTEXT` one. On MySQL, DMS read the value from the source table, the statement in the warning; AWS's target latency page says DMS "performs a lookup on the source just before writing changes to the target" for a LOB column ([target latency](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency_Target.html), checked Dec 2026). Both tasks stayed `running`, and both rows arrived, cut.
+
+**Fix:**
+
+1. Stop the task, raise `LobMaxSize` above the largest value, and resume. The lab used 256 KB:
+
+   ```json
+   { "TargetMetadata": { "SupportLobs": true, "LimitedSizeLobMode": true, "LobMaxSize": 256 } }
+   ```
+
+2. Reload the tables whose rows were already cut, because the new limit applies only to what DMS reads afterwards.
+
+**Verify:** after the change, an update of the row arrived with all 100,000 characters on both sources, and the reload wrote the full value into the load file. The maximum `LobMaxSize` is 102,400 KB, and `FullLobMode` is for very large LOBs but "tends to cause slower loading" ([target metadata task settings](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html), checked Dec 2026).
+
+## Issue 7: MySQL settings that change what the binary log holds
+
+Three MySQL settings change what the binary log holds for a transaction, and each lost changes in the lab while the task stayed `running`. Each was set for new sessions, the way a parameter group change or an application's `SET SESSION` sets it:
+
+| Setting | What reached S3 | Task log |
+| --- | --- | --- |
+| `binlog_row_image` `FULL`, the default, for comparison | `U,2026-12-16 07:07:50.000000,2,2026-12-16 06:23:45.943345,full` | Nothing |
+| `binlog_row_image` `MINIMAL` | `U,2026-12-16 07:09:12.000000,1,,minimal`: the unchanged column `src_ts` arrived empty | Nothing |
+| `binlog_format` `STATEMENT` | Nothing for an `UPDATE` and an `INSERT`; the table statistics did not move | Nothing |
+| `binlog_transaction_compression` `ON` | Nothing for an `INSERT` and an `UPDATE` | `Unexpected log event type '40' ignored  (mysql_endpoint_capture.c:3990)` |
+
+A minimal row image logs, in MySQL's words, "only those columns in the after image where a value was specified by the SQL statement", so DMS had no value for `src_ts`. With `STATEMENT`, `SHOW BINLOG EVENTS` showed the two changes as `Query` events holding their SQL text, and DMS reads row events. Each compressed transaction was one `Transaction_payload` event, `compression='ZSTD'`, which DMS skipped as event type 40; AWS lists binary log transaction compression as not supported ([MySQL as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), checked Dec 2026).
+
+**Fix:**
+
+1. Set `binlog_format` to `ROW` and `binlog_row_image` to `FULL` in the parameter group, and leave `binlog_transaction_compression` off. On RDS for MySQL 8.4.13 the engine defaults were already these values.
+2. Keep applications from changing them for their own sessions. MySQL makes setting the session value of each of the three a "restricted operation" that needs "privileges sufficient to set restricted session variables" ([binary logging options](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html), checked Dec 2026). The lab's RDS master user could set them, so run applications as another user.
+3. Reload the tables that changed while a setting was off. The lost changes are not row events in the binary log, so DMS cannot read them again.
+
+**Verify:** a new session shows `ROW`, `FULL` and `OFF` for the three variables, and the binary log check in [Confirm the diagnosis](#confirm-the-diagnosis) lists no new `Query` or `Transaction_payload` events for your tables.
+
+## Issue 8: CDCLatencySource and CDCLatencyTarget do not show the S3 wait
+
+The latency steps inserted one row a second into a table on each source, committed each insert, and compared the commit time DMS wrote into each row (`commit_ts`) with the time S3 gave its file. The load ran for 8 minutes with the default `CdcMaxBatchInterval` of 60 seconds, and for 6 minutes with 10 seconds:
+
+| `CdcMaxBatchInterval` | Source | A file every | Oldest row in a file, seconds after its commit | Newest row | `CDCLatencySource` per minute | `CDCLatencyTarget` per minute |
+| --- | --- | --- | --- | --- | --- | --- |
+| 60, the default | RDS for PostgreSQL | 60 to 61 s | 60.1 to 60.9 | 0.8 to 1.6 | 0.0 | 0.0 |
+| 60, the default | RDS for MySQL | 60 to 61 s | 65 to 66 | 6 | 1 to 5 | 2 to 5 |
+| 10 | RDS for PostgreSQL | 10 to 11 s | 10.0 to 11.0 | 0.0 to 2.0 | 0.0 | 0.0 |
+| 10 | RDS for MySQL | 10 to 11 s | 15 to 16 | 6 to 7 | 1 to 4 | 1 to 4 |
+
+The last file of each load, written after the inserts stopped, is left out of the newest-row figures. A change reached S3 between about 1 and 61 seconds after its commit on PostgreSQL, and between 6 and 66 on MySQL, and neither metric showed it: on the PostgreSQL task both read 0.0 for every minute of the load. The MySQL figures are about 5 seconds higher because DMS polls the binary log every 5 seconds, and because MySQL's `commit_ts` has whole seconds.
+
+**Fix:** lower `CdcMaxBatchInterval` on the S3 endpoint. The tasks that use the endpoint have to be stopped first, and DMS tests the endpoint again after the change. A task started before that test had passed failed with `Test connection for replication instance <instance> and endpoint <endpoint> should be successful for starting the replication task`:
+
+```bash
+aws dms modify-endpoint --endpoint-arn <s3 endpoint arn> --s3-settings '{"CdcMaxBatchInterval":10}'
+aws dms describe-connections --filters Name=endpoint-arn,Values=<s3 endpoint arn> --query 'Connections[0].Status'
+```
+
+For MySQL, also lower `EventsPollInterval` on the source endpoint. AWS's MySQL latency page says DMS polls the binary log every 5 seconds by default and that a lower value may improve performance (checked Dec 2026):
+
+```bash
+aws dms modify-endpoint --endpoint-arn <mysql endpoint arn> --my-sql-settings '{"EventsPollInterval":1}'
+```
+
+**Verify:** with 10 seconds, each table got a file every 10 to 11 seconds, and the oldest row of a file waited 10.0 to 11.0 seconds on PostgreSQL and 15 to 16 on MySQL (the table above). With `EventsPollInterval` at 1 as well, the MySQL figures fell to 11 to 12 seconds for the oldest row and 1 to 3 for the newest, and `CDCLatencySource` read 1 or less. A shorter interval writes more, smaller files: 36 files for 360 rows of `lab.ticks` in 6 minutes, against 8 files for 482 rows in 8 minutes.
+
+### A transaction held open
+
+On each source, one transaction inserted a row, waited 4 minutes, inserted a second row and committed, while the one-a-second load went on. Neither metric rose in those minutes, and both rows carried the commit time as `commit_ts`, not the time of the insert:
+
+```text
+source  note        src_ts (insert time)         commit_ts (from DMS)         file written
+lab     long-first  2026-12-16 06:25:45.462845  2026-12-16 06:29:45.467221  06:29:47
+appdb   long-first  2026-12-16 06:25:45.570175  2026-12-16 06:29:45.000000  06:30:51
+```
+
+The first row reached S3 4 minutes after it was written on both sources, because neither PostgreSQL nor MySQL hands a change to a reader before its transaction commits. AWS's MySQL latency page says long-running transactions "cause latency spikes proportional to the query run time" ([MySQL endpoint troubleshooting](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency_Source_MySQL.html), checked Dec 2026); in this run that delay was in the data and not in `CDCLatencySource`. To find such transactions, look at the source: `pg_stat_activity` showed the PostgreSQL one with `open_for` 2 minutes 30 seconds, and `information_schema.innodb_trx` the MySQL one at 151 seconds.
+
+## Issue 9: Reading from source is paused
+
+AWS's target latency page gives two forms of this `SORTER` message, written when the target cannot keep up and the changes the task holds on the replication instance pass an internal threshold ([target latency](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency_Target.html), checked Dec 2026):
+
+```text
+[SORTER ]I: Reading from source is paused. Total disk usage exceeded the limit 90% (sorter_transaction.c:110)
+[SORTER ]I: Reading from source is paused. Total storage used by swap files exceeded the limit 1048576000 bytes (sorter_transaction.c:110)
+```
+
+The lab did not get either. It set the S3 endpoint to hold an hour of changes (`CdcMaxBatchInterval` 3600, `CdcMinFileSize` 2,000,000 KB) and inserted 1,200,000 rows of 1,000 characters into a PostgreSQL table, 1,365 MB, in 59 seconds. DMS had counted 728,011 of the rows at 07:22:34 UTC and all of them at 07:23:11, `CDCChangesMemoryTarget` peaked at 100,000 and `CDCChangesDiskTarget` stayed at 0, and in the next 18 minutes the task log had no pause or swap line.
+
+The held changes did show elsewhere. S3 got no file for the table until the task was stopped at 07:41 UTC, when DMS wrote one file of 1,244,488,917 bytes. Right after the inserts the replication slot held 1,321 MB of WAL, and 407 MB at the end of the step, after that file was written; AWS's S3 page says that for Parquet output DMS confirms the position to PostgreSQL "only after the data in memory is written to Amazon S3" ([S3 as a target](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html), checked Dec 2026).
+
+What a slot's retained WAL does to the source's disk is in the [replication slot runbook](/docs/runbooks/postgres/replication-slot-filling-disk/).
+
+For the swap file message, AWS's page suggests moving tables with many transactions or long-running changes to a separate task, raising `MemoryLimitTotal` and `MemoryKeepTime`, and, for a relational target, `BatchApplyEnabled`. For the disk usage one, it suggests turning off trace logging and adding storage to the replication instance. These were not run.
+
+## Other source engines, from AWS documentation
+
+Oracle and SQL Server sources were not run. The text below is from AWS's source pages (checked Dec 2026).
+
+- **Oracle** ([Oracle as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.Oracle.html)): during CDC, "events for objects with identifiers exceeding 30 bytes are silently skipped without stopping the task". DMS "does not replicate results of the DDL statement ALTER TABLE ADD column data_type DEFAULT default_value", and sets the new column to `NULL` on the target. Changes from partition operations need `enableHomogenousPartitionOps=true` and the same partitioned tables on an Oracle target, from DMS 3.4.7.
+- **SQL Server** ([SQL Server as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.SQLServer.html)): without MS-REPLICATION or MS-CDC, a table without a primary key gives only inserts and deletes, and "UPDATE and TRUNCATE TABLE events are ignored". "AWS DMS doesn't capture truncate commands", and "changes to computed fields in a SQL Server aren't replicated". For a change to a value stored off the row, in a table without a primary key or unique index, DMS "writes a warning to the task log once per table, skips the entire change event, and continues replication". Turning on change data capture for SQL Server is in the [SQL Server CDC runbook](/docs/runbooks/sql-server/enable-cdc-change-tables-empty/).
+
+Two more from AWS's pages, for the engines the lab ran:
+
+- **Generated columns on MySQL:** AWS says DMS "does not capture changes to computed (VIRTUAL and GENERATED ALWAYS) columns". In the lab a `VIRTUAL` and a `STORED` column both arrived in S3 with the right values for an insert and an update. The lab did not run a relational target, where DMS would have to write those columns.
+- **"CDC is stuck after full load":** AWS's troubleshooting page puts it down to a relational target in `Do nothing` or `Truncate` preparation mode without primary or unique keys on the target tables, where "AWS DMS does a full table scan for each update" ([Troubleshooting](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting.html)). With the S3 target nothing was stuck, but each change waited for the batch of [Issue 8](#issue-8-cdclatencysource-and-cdclatencytarget-do-not-show-the-s3-wait).
+
+## Prevent it
+
+- Give every table in a PostgreSQL task a primary key, or at least a unique index, before the task starts. A table without one loses its `text`, `json` and other LOB columns and its deletes from the full load on; the query in [Confirm the diagnosis](#confirm-the-diagnosis) lists them.
+- With an S3 target, set `HandleSourceTableTruncated` and `HandleSourceTableDropped` to `false` unless consumers want files deleted, and select either the partitions or the parent of a partitioned table.
+- On MySQL, find the foreign keys that cascade before the task starts, and move each cascade into a trigger or into the application.
+- Set `LobMaxSize` above the largest value you store, counted the way DMS counts it: two bytes a character for PostgreSQL `text`.
+- Keep automated backups on and `binlog retention hours` at 24 or more on RDS for MySQL, keep `binlog_format` at `ROW`, `binlog_row_image` at `FULL` and transaction compression off, and run applications as users that cannot change them.
+- Watch the data as well as the metrics: compare the newest change in the target with the clock. `CDCLatencyTarget` read 0 while rows waited a minute for their file.
+
+## How CDC tools describe the same thing
+
+Some of these limits belong to the source's log, not to DMS, so every log-based reader meets them:
+
+- **Cascades:** the binary log had no events for the child rows, so any reader of it receives only the parent's change.
+- **Tables without a key:** PostgreSQL writes no old row for an update or a delete unless the table has a key or `REPLICA IDENTITY FULL`; the [replica identity runbook](/docs/runbooks/postgres/replica-identity-toast-columns/) shows what Debezium receives in each case.
+- **Open transactions:** no reader of a PostgreSQL slot or of the MySQL binary log gets a change before its commit.
+
+The removed columns, the deleted S3 objects, the 32 KB cut and the skipped compressed transactions are DMS's own behaviour.
+
+:::note[How OLake Go handles this]
+
+OLake Go reads PostgreSQL through a `pgoutput` replication slot, and its [Amazon RDS set-up page](/docs/connectors/postgres/setup/rds/) asks for `ALTER TABLE my_table REPLICA IDENTITY FULL;` on tables without primary keys, the setting of Fix 2 in Issue 2. Its [PostgreSQL connector page](/docs/connectors/postgres/) says that by default the WAL "only includes the primary key on deletes", so delete records keep only the key until a table has `REPLICA IDENTITY FULL`.
+
+:::
+
+<R.HowWeReproduced />
+
+## References
+
+- AWS DMS docs (checked Dec 2026): [PostgreSQL as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.PostgreSQL.html), [MySQL as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.MySQL.html), [S3 as a target](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html), [target metadata task settings](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html), [DDL handling task settings](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.DDLHandling.html), [monitoring and metrics](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Monitoring.html), [troubleshooting latency](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency.html), [MySQL source latency](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency_Source_MySQL.html), [target latency](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting_Latency_Target.html), [troubleshooting](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Troubleshooting.html), [sources and versions](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.Sources.html), [release notes](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_ReleaseNotes.html)
+- AWS DMS docs for the engines not run (checked Dec 2026): [Oracle as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.Oracle.html), [SQL Server as a source](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Source.SQLServer.html)
+- MySQL 8.4 Reference Manual (checked Dec 2026): [binary logging options and variables](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html)
+- Related runbooks: [replication slot filling the disk](/docs/runbooks/postgres/replication-slot-filling-disk/), [REPLICA IDENTITY FULL and TOAST columns](/docs/runbooks/postgres/replica-identity-toast-columns/), [MySQL binlog retention and error 1236](/docs/runbooks/mysql/binlog-retention-error-1236/), [enable CDC in SQL Server](/docs/runbooks/sql-server/enable-cdc-change-tables-empty/)
