@@ -11,6 +11,9 @@
  *   - if the page also names runs on managed services or with other tools (`reproduced.services`),
  *     those have a date, versions and folders under labs/runbooks/service-runs that exist;
  *   - the page stays `unlisted: true` until `runbook.reviewer` names a second person;
+ *   - the page has a `:::note[How OLake ... handles this]` block, and that note gives the reader a
+ *     next step: one closing line, **To try it:**, with one link to an integration guide, a
+ *     quickstart or a connector set-up page;
  *   - the page follows the writing rules the integration pages use (no em dashes or curly quotes,
  *     title and description lengths).
  */
@@ -28,6 +31,10 @@ const REPORT = process.argv.includes('--report')
 const TITLE_MAX = 60
 const DESC_MIN = 120
 const DESC_MAX = 160
+// The closing line of the OLake note, and the pages it may link: an integration guide, a quickstart or
+// a connector set-up page.
+const TRY_IT = /^\*\*To try it:\*\* .*$/m
+const NEXT_STEP = /^\/docs\/(integrations\/|getting-started\/quickstart\/|fusion\/getting-started\/|connectors\/)/
 
 const read = (p) => fs.readFileSync(p, 'utf8')
 const ids = (file, re) => [...read(path.join(ROOT, file)).matchAll(re)].map((m) => m[1])
@@ -114,6 +121,20 @@ for (const file of fs.existsSync(DIR) ? walk(DIR) : []) {
 
   for (const tag of ['<R.Disclosure', '<R.Byline', '<R.HowWeReproduced']) {
     if (!body.includes(tag)) err(file, `page does not render ${tag} />`)
+  }
+  // The fixes on a page never depend on OLake, so the page says once, near the end, what OLake does in
+  // the same situation and where a reader can try it.
+  const note = body.match(/^:::note\[How OLake[^\]]*\]\n([\s\S]*?)\n:::$/m)
+  const tryIt = note && note[1].match(TRY_IT)
+  if (!note) {
+    err(file, 'page has no `:::note[How OLake ... handles this]` block')
+  } else if (!tryIt) {
+    err(file, 'the "How OLake handles this" note has no closing line that starts with **To try it:**')
+  } else {
+    const links = [...tryIt[0].matchAll(/\]\(([^)]+)\)/g)].map((l) => l[1])
+    if (links.length !== 1 || !NEXT_STEP.test(links[0])) {
+      err(file, 'the **To try it:** line must have exactly one link, to an integration guide (/docs/integrations/), a quickstart (/docs/getting-started/quickstart/ or /docs/fusion/getting-started/) or a connector set-up page (/docs/connectors/)')
+    }
   }
   if (!fm.unlisted && !r.reviewer) err(file, 'page is listed but has no reviewer: keep `unlisted: true` until a second person has reviewed it')
 
