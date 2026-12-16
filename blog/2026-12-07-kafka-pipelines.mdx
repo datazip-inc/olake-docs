@@ -1,0 +1,211 @@
+---
+slug: kafka-pipelines
+title: "Kafka Pipelines: Architecture, Components"
+description: "Learn how Kafka pipelines work, explore their architecture, key components, data processing patterns, real-time streaming use cases, and best practices for building scalable data pipelines."
+date: 2026-12-07
+authors: [anshika]
+tags: [kafka, real-time, cdc, data-engineering, iceberg, olake-go]
+image: /img/blog/cover/kafka-pipelines-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Kafka Pipelines: Architecture, Components cover](/img/blog/cover/kafka-pipelines-cover.webp)
+
+Most data used to move in nightly batches: extract from the source at midnight, transform, load, and hope the job finishes before the morning dashboards refresh. That model breaks down once fraud checks, inventory counts, and recommendations need data from seconds ago rather than yesterday. Apache Kafka has become the default backbone for this shift, because it lets every system publish events as they happen and lets any number of downstream systems consume them independently.
+
+This guide explains what a Kafka pipeline is, how data flows through one, the architecture and components involved, how to build one step by step, and how to monitor and tune it once it runs in production.
+
+## What Are Kafka Pipelines?
+
+A Kafka pipeline is a data pipeline that uses Apache Kafka as its central transport layer, moving records from source systems to destination systems as a continuous stream of events. Instead of copying data on a schedule, sources write each change or event to Kafka as it happens, and downstream systems read those events at their own pace.
+
+Kafka itself is a distributed, append-only commit log. It stores events durably on disk, replicates them across brokers for fault tolerance, and keeps them for a configurable retention period, so consumers can read in real time or replay history from an earlier point.
+
+A typical Kafka pipeline has three stages:
+
+- **Ingest:** producers, or connectors such as Debezium, publish events from applications, databases, logs, and devices into Kafka topics.
+- **Process:** stream processors such as Kafka Streams, ksqlDB, or Apache Flink filter, enrich, join, and aggregate events in flight.
+- **Deliver:** consumers and sink connectors write the results to databases, search indexes, warehouses, or lakehouse tables in formats such as Apache Iceberg.
+
+Because Kafka decouples producers from consumers, a single stream of order events can feed a fraud model, an inventory service, and an analytics table at the same time, without the source system knowing that any of them exist.
+
+## How Kafka Pipelines Work
+
+Every Kafka pipeline follows the same basic flow: producers write records to topics, Kafka stores them in partitioned logs, and consumers read them back in order. What makes this model scale is how topics are split and how consumers share the work.
+
+![Producers append records to the partitions of a topic, and each consumer group reads every partition at its own pace](/img/blog/2026/7/kafka-pipelines-topics-partitions.webp)
+
+Here is what happens to a single record:
+
+1. **A producer sends a record** made of a key, a value, a timestamp, and optional headers. If the record has a key, Kafka hashes it to choose a partition, so every event for the same customer lands in the same partition and keeps its order.
+2. **The partition leader appends it** to the end of its log and assigns the next offset, a sequential ID that never changes.
+3. **Follower replicas copy the record.** With `acks=all`, the producer gets an acknowledgment only after all in-sync replicas have it, which protects the record if a broker fails.
+4. **Consumers poll for new records.** Within a consumer group, each partition is assigned to exactly one consumer, so a topic with 12 partitions can be read in parallel by up to 12 consumers in one group.
+5. **Consumers commit offsets** to record how far they have read. After a restart or a rebalance, they resume from the last committed offset rather than from the beginning.
+
+Because each consumer group tracks its own offsets, a slow analytics sink never holds back a fast fraud detector reading the same topic. Ordering is guaranteed within a partition but not across partitions, which is why choosing a good message key matters.
+
+## Kafka Pipeline Architecture
+
+A production Kafka pipeline is organized in five layers, with the Kafka cluster in the middle acting as a durable buffer between every source and every destination.
+
+![Kafka pipeline reference architecture: sources, ingestion, the Kafka cluster, stream processing, and destinations, with shared services underneath](/img/blog/2026/7/kafka-pipelines-architecture.webp)
+
+- **Sources** are the systems where data originates: transactional databases, application events, server logs, clickstreams, and IoT sensors.
+- **Ingestion** gets that data into Kafka. Applications use the producer API directly, while databases are usually captured with a CDC connector such as Debezium, which reads the database's transaction log and turns every insert, update, and delete into an event.
+- **The Kafka cluster** stores events in replicated, partitioned topics. Newer Kafka versions use KRaft controllers for cluster metadata, and Kafka 4.0 removed the older ZooKeeper dependency entirely.
+- **Processing** transforms events in flight. Stream processors read from one topic, apply filters, joins, windowed aggregations, or enrichment, and write the results to new topics.
+- **Destinations** receive the final data through consumers or sink connectors: lakehouse tables for analytics, search indexes, caches, warehouses, or other microservices.
+
+The key architectural property is that each layer can scale and fail independently. If the warehouse sink goes down for an hour, events accumulate safely in Kafka and the sink catches up when it returns, while every other consumer keeps running.
+
+## Key Components of a Kafka Pipeline
+
+Each part of a Kafka pipeline has a narrow job, and understanding where each one fits makes design and debugging much easier.
+
+| Component | Role in the pipeline | Example settings or tools |
+| --- | --- | --- |
+| Producer | Publishes records to a topic, choosing the partition by key | `acks`, `batch.size`, `linger.ms`, `compression.type` |
+| Topic | Named stream of related events, such as orders or page views | `retention.ms`, `cleanup.policy` |
+| Partition | Ordered, append-only log that is the unit of parallelism | Partition count set per topic |
+| Broker | Server that stores partitions and serves reads and writes | Typically 3 or more per cluster |
+| Replication | Copies of each partition on other brokers for fault tolerance | `replication.factor`, `min.insync.replicas` |
+| Consumer and consumer group | Reads records; a group splits partitions among its members | `group.id`, `auto.offset.reset`, `max.poll.records` |
+| Offset | Position of a record in a partition, committed by consumers | Stored in the internal offsets topic |
+| KRaft controller | Manages cluster metadata and leader election | Replaced ZooKeeper in Kafka 4.0 |
+| Kafka Connect | Framework for source and sink connectors without custom code | Debezium, JDBC, S3, Elasticsearch connectors |
+| Schema Registry | Stores and versions Avro, Protobuf, or JSON schemas | Compatibility modes such as BACKWARD |
+| Stream processor | Transforms, joins, and aggregates streams in flight | Kafka Streams, Apache Flink, ksqlDB |
+
+Two topic settings deserve special mention. With `cleanup.policy=delete`, Kafka drops old segments after the retention period, which suits event streams. With `cleanup.policy=compact`, Kafka keeps only the latest record for each key, which turns a topic into a changelog of current state and suits CDC streams and lookup tables.
+
+## How to Build a Kafka Pipeline
+
+The example below builds a common pipeline: capture order changes from PostgreSQL, enrich them in flight, and land them in a lakehouse table for analytics.
+
+**Step 1: Define the use case and data contracts.** Decide which events matter, who consumes them, how fresh the data must be, and what delivery guarantee is required. Write down the schema for each event type before anything else, since changing it later affects every consumer.
+
+**Step 2: Set up the Kafka cluster.** For local development, a single broker in KRaft mode is enough. In production, run at least three brokers, or use a managed service such as Amazon MSK, Confluent Cloud, or Aiven.
+
+**Step 3: Create topics with deliberate settings.**
+
+```bash
+kafka-topics.sh --create --topic orders.cdc \
+  --partitions 12 --replication-factor 3 \
+  --config min.insync.replicas=2 \
+  --config retention.ms=604800000 \
+  --bootstrap-server localhost:9092
+```
+
+Partition count sets the maximum parallelism of each consumer group, so size it for peak throughput with some headroom. Increasing it later changes which partition a key maps to, which can break ordering for keyed data.
+
+**Step 4: Ingest data.** For a database, deploy a CDC source connector on Kafka Connect instead of writing producer code:
+
+```json
+{
+  "name": "orders-cdc",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "orders-db",
+    "database.dbname": "shop",
+    "plugin.name": "pgoutput",
+    "table.include.list": "public.orders",
+    "topic.prefix": "orders"
+  }
+}
+```
+
+For application events, use a producer with `acks=all` and `enable.idempotence=true` so that retries never create duplicates.
+
+**Step 5: Register schemas.** Use Schema Registry with Avro or Protobuf and set a compatibility mode such as BACKWARD, which blocks producers from publishing a schema change that would break existing consumers.
+
+**Step 6: Process the stream.** Use Kafka Streams for logic that lives inside a Java service, Apache Flink for large stateful jobs with event-time windows, or ksqlDB for SQL-style transformations. Write results to new topics rather than modifying the source topic.
+
+**Step 7: Deliver to destinations.** Sink connectors write topics to databases, search indexes, and object storage. For analytics, data is often landed in Apache Iceberg tables, either through the Iceberg Kafka Connect sink, a Flink job, or an ingestion tool such as [OLake Go](/docs/), which reads Kafka topics and writes them directly to Iceberg without a separate stream processing cluster.
+
+**Step 8: Test failure scenarios.** Before going live, kill a broker, restart a consumer mid-batch, and publish a malformed record to confirm that the pipeline recovers, replays correctly, and routes bad data to a dead letter topic.
+
+## Kafka Pipelines vs Traditional Data Pipelines
+
+Traditional pipelines move data in scheduled batches, usually point to point from one source to one destination. Kafka pipelines move data continuously through a shared log that many systems can read. The practical difference is how old the data is by the time anyone uses it.
+
+![Batch vs streaming over one day: a nightly batch job loads the day's events at once, while a Kafka pipeline delivers each event within seconds](/img/blog/2026/7/kafka-pipelines-batch-vs-streaming.webp)
+
+| Aspect | Traditional batch pipeline | Kafka pipeline |
+| --- | --- | --- |
+| Data movement | Scheduled runs (hourly, nightly) | Continuous, event by event |
+| Data freshness | Minutes to a day old | Seconds to sub-second |
+| Coupling | Point-to-point jobs between each source and destination | Sources and destinations decoupled through topics |
+| Adding a new consumer | New extract job against the source | Subscribe to the existing topic |
+| Replay | Rerun the job, if source data still exists | Reset offsets within the retention window |
+| Load on source systems | Heavy queries during each run | Light, constant reads of the change log |
+| Failure handling | Rerun the whole batch | Resume from the last committed offset |
+| Operational effort | Simpler tooling, fewer moving parts | Cluster, connectors, and schemas to manage |
+| Best fit | Historical reports, large backfills, cost-sensitive workloads | Real-time analytics, event-driven services, CDC |
+
+The two approaches often coexist. Many teams stream data through Kafka into lakehouse tables and then run batch transformations on those tables, getting fresh data at the storage layer while keeping familiar SQL workflows for reporting.
+
+## Kafka Pipeline Use Cases
+
+Kafka pipelines show up wherever data needs to reach several systems quickly and reliably:
+
+- **Real-time analytics:** clickstream and product events flow into dashboards and lakehouse tables within seconds, so teams can watch a launch or a campaign as it happens.
+- **Change data capture:** CDC connectors stream every change from operational databases into Kafka, keeping search indexes, caches, warehouses, and Apache Iceberg tables in sync without nightly dumps.
+- **Fraud and anomaly detection:** payment and login events are scored in flight by stream processors, so suspicious activity can be blocked before a transaction completes.
+- **Event-driven microservices:** services publish domain events such as OrderPlaced or PaymentFailed, and other services react without direct API calls between them.
+- **Log and metrics aggregation:** logs from thousands of servers are collected into Kafka and fanned out to search, alerting, and long-term storage.
+- **IoT and telemetry:** sensor readings from vehicles, factories, and devices are ingested at high volume and processed for monitoring and predictive maintenance.
+- **Machine learning features:** streaming pipelines compute features such as a user's activity over the last ten minutes and keep online feature stores current for real-time inference.
+
+## Common Kafka Pipeline Challenges
+
+Kafka removes many batch-era problems, but it introduces a set of its own that teams should plan for from the start.
+
+| Challenge | Why it happens | How to handle it |
+| --- | --- | --- |
+| Consumer lag | Consumers process records slower than producers write them | Add partitions and consumers, batch writes to sinks, optimize processing logic |
+| Duplicate or lost records | Retries and crashes between processing and committing offsets | Idempotent producers, transactions for exactly-once processing, idempotent sinks keyed on primary keys |
+| Schema changes breaking consumers | A producer renames or removes a field without warning | Schema Registry with enforced compatibility rules |
+| Hot partitions | A few keys, such as one very large customer, receive most of the traffic | Choose higher-cardinality keys or add a salt to skewed keys |
+| Rebalance storms | Consumers join, leave, or time out repeatedly | Cooperative rebalancing, static group membership, tuned `max.poll.interval.ms` |
+| Ordering across partitions | Kafka orders records only within a partition | Key related events to the same partition |
+| Poison messages | A malformed record crashes the consumer on every retry | Dead letter topics and error-tolerant connector settings |
+| Small files in the lake | Sinks commit to object storage every few seconds | Larger commit intervals and regular compaction of lakehouse tables |
+| Operational overhead | Brokers, connectors, and schemas all need upkeep | Managed Kafka services and infrastructure as code |
+
+Delivery semantics deserve a clear decision early. At-least-once delivery is the default and is fine when sinks can absorb duplicates through upserts. Exactly-once processing is possible within Kafka through idempotent producers and transactions, but end-to-end exactly-once also requires the destination to write idempotently or transactionally.
+
+## How to Monitor and Optimize Kafka Pipelines
+
+A Kafka pipeline is healthy when data moves through it as fast as it arrives and no records go missing. A handful of metrics show whether that is true.
+
+| Metric | What it tells you | Warning sign |
+| --- | --- | --- |
+| Consumer lag (records or seconds) | How far each consumer group is behind the latest offset | Lag that grows steadily instead of returning to near zero |
+| Under-replicated partitions | Partitions with fewer in-sync replicas than configured | Any value above zero for more than a few minutes |
+| Offline partitions | Partitions with no active leader | Any value above zero |
+| Produce and fetch request latency | How long brokers take to serve writes and reads | Rising p99 latency at steady traffic |
+| Bytes in and out per broker | Throughput and balance across the cluster | One broker carrying far more traffic than the others |
+| Consumer rebalance rate | How often consumer groups reshuffle partitions | Frequent rebalances during normal operation |
+| Disk usage per broker | Remaining room for retention | Usage approaching the retention-driven limit |
+
+Kafka exposes these through JMX, and most teams collect them with Prometheus and a JMX exporter, chart them in Grafana, and track consumer lag with tools such as Burrow or Kafka Lag Exporter. Managed services include equivalent dashboards out of the box.
+
+Once monitoring is in place, a few tuning levers cover most performance work:
+
+- **Batch on the producer.** Raising `linger.ms` to 5 to 20 ms and increasing `batch.size` lets producers send fewer, larger requests, which raises throughput with a small latency cost.
+- **Compress messages.** Setting `compression.type` to `lz4` or `zstd` reduces network and disk usage, especially for JSON payloads.
+- **Right-size partitions.** Enough partitions to match peak consumer parallelism, but not thousands per topic, since each partition adds overhead on brokers.
+- **Tune consumer fetches.** Larger `fetch.min.bytes` and `max.poll.records` values help high-throughput consumers, while smaller values keep latency low.
+- **Use binary formats.** Avro or Protobuf records are smaller and faster to parse than JSON, and they work with Schema Registry.
+- **Set retention by need.** Keep enough history for replay and recovery, and use tiered storage where available to move older segments to object storage at lower cost.
+
+## Conclusion
+
+Kafka pipelines replace scheduled, point-to-point data movement with a durable, shared stream of events. Producers and CDC connectors publish changes as they happen, partitioned topics store them reliably, stream processors transform them in flight, and any number of consumers deliver them to databases, services, and lakehouse tables at their own pace.
+
+Building one that holds up in production comes down to a few decisions made early: clear schemas enforced through a registry, partition counts and keys chosen for both parallelism and ordering, a deliberate delivery guarantee, and monitoring centered on consumer lag and replica health. With those in place, the same pipeline can power real-time analytics, event-driven services, and an always-current lakehouse from a single source of truth.
+
+<BlogCTA />
