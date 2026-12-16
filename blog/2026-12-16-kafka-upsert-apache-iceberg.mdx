@@ -1,0 +1,258 @@
+---
+slug: kafka-upsert-apache-iceberg
+title: "Upsert Kafka Messages to Iceberg: How OLake handles update operations from Kafka source"
+description: "Kafka keeps every version of a record. Learn how Kafka Upsert in OLake Go finds the old row in Iceberg, replaces it, and turns tombstones into deletes."
+date: 2026-12-16
+authors: [mihir]
+tags: [kafka, cdc, iceberg, deletes, olake, product-updates]
+image: /img/blog/cover/kafka-upsert-apache-iceberg-cover.webp
+promote: true
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Upsert Kafka Messages to Iceberg: How OLake handles update operations from Kafka source cover](/img/blog/cover/kafka-upsert-apache-iceberg-cover.webp)
+
+We usually use [Apache Kafka](https://kafka.apache.org/) as a log of events about data that has a unique key, often the primary key from the source database. Every time a record changes, the log gets another message with the same key. Before you ingest those messages into Apache Iceberg, you may need to resolve them, so that each key ends up as one up-to-date record.
+
+This is a fairly common problem, and it's usually left to the services downstream of Kafka. If nothing resolves the messages by their unique key, your pipeline can end up storing huge amounts of data, even when most of the messages are only updates to records it already has.
+
+With Kafka Upsert, OLake Go can now resolve the records for you during the sync. You choose the unique key, which we call the deduplication key, or dedup key for short, and OLake Go uses it to upsert each message into Iceberg. A query then returns one up-to-date row per key, instead of one row per message.
+
+## What Is a Kafka Upsert?
+
+Take the orders of an online store. An order is placed, then it's being prepared, then it's on the way, then it's delivered. That's four updates about one order, and only the last one tells you where it is now.
+
+The store sends each update to a Kafka topic called `orders`, as one message. The first message about order 42 looks like this:
+
+| Part of the message | For order 42 | What it tells you |
+| --- | --- | --- |
+| Key | `42` | Which order the message is about |
+| Value | <code style={{ display: 'block', whiteSpace: 'pre' }}>{'{\n  "order_id": 42,\n  "item": "Keyboard",\n  "status": "placed"\n}'}</code> | What the order looks like right now |
+| Partition and offset | `0` and `0` | Where the message sits in the topic |
+
+An upsert means "update the row if it exists, insert it if it doesn't". A Kafka upsert does that for every message. If the table already has a row with the message's key, the message replaces it, and if not, the message becomes a new row.
+
+So the topic keeps all four messages about order 42, and the table keeps one row that says `delivered`.
+
+![Nine Kafka messages about four orders become eight rows in Append mode, four of them for order 42, and three live rows in Upsert mode](/img/blog/2026/12/kafka-upsert-one-topic-two-tables.webp)
+
+<p style={{ textAlign: 'center' }}><em>The same nine messages, synced to Iceberg in Append mode and in Upsert mode</em></p>
+
+Now picture the next morning. Your pipeline copied the topic into an Iceberg table, one row per message, and someone asks how many orders are still waiting to be prepared. The table says four. The warehouse says one.
+
+Order 42 has been delivered, order 43 is being prepared, and order 44 was cancelled. All three still have a row that says `placed`, because the table kept every message it was given, including the ones that are no longer true.
+
+In this post, we'll look at why one order turns into four rows, and how Kafka Upsert in OLake Go keeps it at one.
+
+## Why Kafka Keeps Every Message
+
+A Kafka topic is a log. Producers add messages to the end of it, and nobody goes back to change one that's already there. You get two things in return:
+
+- Many applications can read the same topic, each at its own pace. Each one keeps its own place in the topic, called an offset, and can go back to older messages for as long as Kafka keeps them.
+- Messages with the same key stay in order, and this is the part that matters for our orders. In the words of the [Kafka documentation](https://kafka.apache.org/41/getting-started/introduction/), events with the same key "are written to the same partition, and Kafka guarantees that any consumer of a given topic-partition will always read that partition's events in exactly the same order as they were written." Keep that sentence in mind, because upsert depends on it.
+
+Kafka can also remove old messages for you with [log compaction](https://kafka.apache.org/41/design/design/#log-compaction), which sounds like the fix: over time, it keeps "at least the last known value for each message key". But it cleans up the topic, and your table is somewhere else. By the time Kafka removes an old message, your pipeline has usually read it already.
+
+## Why One Order Becomes Four Rows
+
+Now we can replay what happened to order 42. By morning, your pipeline has read four messages with the key `42`. Each one is a complete little document: the same order, the same item and a different status.
+
+Nothing in them says "I replace the one before me". When you read changes from PostgreSQL or MySQL, each change arrives marked as an insert, an update or a delete. An ordinary Kafka message has no such mark, so a pipeline that isn't told otherwise adds a row each time.
+
+Cancelled orders are harder to spot. To say that a key is gone, a producer sends a message with that key and no value, called a [tombstone](https://kafka.apache.org/41/design/design/#log-compaction). When order 44 was cancelled, the topic got a message with the key `44` and nothing to turn into a row. The pipeline skips it, and the old row keeps saying `placed`.
+
+### Every tool that reads Kafka sees this
+
+This is how Kafka works, so every tool that reads a topic has to decide whether a message adds a row or replaces one. Kafka Streams, Kafka's own library, makes you choose. A `KStream` treats each record as an insert, and a `KTable` treats it as an update of the last value for the same key ([Kafka Streams documentation](https://kafka.apache.org/41/streams/developer-guide/dsl-api/)).
+
+## What OLake Go Writes by Default
+
+So what lands in the table when you sync the `orders` topic with OLake Go?
+
+By default, a Kafka stream runs in Append mode. OLake Go adds one row for each message that has a value, and stores the message's key, partition, offset and timestamp with it. A row gets its identity from the partition and the offset, so two messages never share a row.
+
+If every message is its own event, such as a page view, that's exactly what you want. For orders, it gives you the table from the start of this post, with four rows for order 42.
+
+## Two Ways to Get One Row per Order
+
+### 1. Deduplicate in the query
+
+You can keep the append table, and pick the newest row for each key every time you read it:
+
+```sql
+SELECT order_id, item, status
+FROM (
+  SELECT *, row_number() OVER (
+    PARTITION BY _kafka_key ORDER BY _kafka_offset DESC
+  ) AS newest
+  FROM orders_append
+) AS versions
+WHERE newest = 1;
+```
+
+Its downsides:
+
+- Every query reads every version of every order, and the table keeps growing.
+- Everyone who queries the table has to remember the extra step. One dashboard that forgets it counts order 42 four times.
+- It can't find cancelled orders. The tombstone never made it into the table, so order 44 still comes back as `placed`.
+
+### 2. Kafka Upsert
+
+With Kafka Upsert, OLake Go does this work once, while it writes. You tell it which key identifies an order, and each new message replaces the row with the same key. If you pick the message key itself, a tombstone deletes the row too.
+
+Its downsides:
+
+- The table holds only the latest version of each order. If you also need the history, sync the topic a second time in Append mode.
+- OLake Go has to remember where each row is, so it keeps an index on local disk.
+- Your query engine has to apply delete files on every read until you compact the table.
+
+## How Kafka Upsert Works
+
+The idea is simple: if OLake Go knows where order 42 is in the table, it can hide that row and write the new one in the same commit.
+
+Here's the second sync of the `orders` topic. Since the first one, order 42 has been delivered, order 45 has been placed and order 44 has been cancelled.
+
+![An upsert sync in six steps: two readers that each start at the saved offset of their partition, two writers that look up the file and position of the old row in a shared row index, one Iceberg commit per writer, then the index and the Kafka offsets](/img/blog/2026/12/kafka-upsert-sync-overview.webp)
+
+<p style={{ textAlign: 'center' }}><em>One upsert sync, from reading the topic to committing the offsets</em></p>
+
+1. **Read the new messages.** The sync starts at the offset where the last one stopped. Two partitions have new messages, so two readers work side by side.
+2. **Work out which row each message is about.** The key you picked becomes the row's `_olake_id`. A message with a value is an update, and a tombstone is a delete.
+3. **Find the old row.** The writer looks the `_olake_id` up in the row index, which knows the file and the position of every current row. The delete it writes next needs both.
+4. **Commit to Iceberg once.** Each writer makes one commit, so its new rows, the delete files that hide the old ones and its new offsets become visible together.
+5. **Update the row index** with the new positions.
+6. **Commit the offsets to Kafka.** This comes last, so Kafka's offsets never get ahead of the table.
+
+### From a message to a row
+
+A Kafka message doesn't say which field is its unique key, so you tell OLake Go by picking the dedup key: the field, or the fields, that identify a row. OLake Go turns it into the row's `_olake_id`:
+
+| Dedup key | Message | `_olake_id` |
+| --- | --- | --- |
+| `_kafka_key` | Message key `42` | `NDI=` |
+| `order_id` | `"order_id": 42` in the value | `42` |
+| `order_id` and `store` | Order 42 in Pune | `0a41e4da242aeb93c9e372a9914bc139` |
+| `order_id` and `store` | Order 42 in Delhi | `04a5d0a629ccddd90ff806bc5cef0bf7` |
+
+`NDI=` is `42` in Base64, which is how OLake Go stores plain message keys. If you pick two or more fields, OLake Go hashes them together, so order 42 in Pune and order 42 in Delhi stay separate rows. The full rules are in [`upsert.go`](https://github.com/datazip-inc/olake-go/blob/v1.2.7/drivers/kafka/internal/upsert.go).
+
+### From the old row to the new one
+
+Kafka can't say whether order 42 is already in the table, but the row index can. Its answer decides what OLake Go writes:
+
+| The message | Is the key in the index? | What OLake Go writes | `_op_type` |
+| --- | --- | --- | --- |
+| Has a value | No | The new row | `c` |
+| Has a value | Yes | The new row, and a delete for the old one | `u` |
+| Is a tombstone | Yes | A marker row, and a delete for the old one | `d` |
+| Is a tombstone | No | A marker row | `d` |
+
+![From top to bottom: the new message about order 42 in Kafka, a writer and the row index in OLake Go, and the Iceberg table. The writer looks order 42 up in the index, gets file 1, position 4, and commits the new row together with a delete for the old one. The index lists the file and position of each key, the path of each file and the table snapshot it matches](/img/blog/2026/12/kafka-upsert-replace-a-row.webp)
+
+<p style={{ textAlign: 'center' }}><em>Order 42 goes from "on the way" to "delivered" in the second sync</em></p>
+
+The row index in the middle shows its real contents, which we read from its files after running this sync with OLake Go v1.2.7. It stores three things:
+
+- **Rows.** Each `_olake_id` has a file number and a position. For order 42, that's two bytes, `03 00`: file 3, position 0.
+- **Paths.** Each file number has the full path of a data file. Here, a path is 93 characters long, so OLake Go stores it once instead of repeating it for every row.
+- **The table snapshot** that these entries match. If another tool has changed the table since then, the next sync reads the new data files first and updates the index.
+
+Now follow order 42. The writer looks up `NDI=` and gets file 1, position 4, which is the `on the way` row in `6762a44b`. It puts the `delivered` row into a new file, `adec66d4`, and adds a delete that tells query engines to skip position 4 of the old one. After the commit, the index points to the new row.
+
+In the code, writers reach the index through a small Go interface called [`StreamIndex`](https://github.com/datazip-inc/olake-go/blob/v1.2.7/types/stream_index_interface.go). Behind it is [Pebble](https://github.com/cockroachdb/pebble), a key-value store that runs inside the OLake Go process and keeps its files on local disk. Our [post on the row index](/blog/iceberg-interoperability-row-index) covers how it stays small, and what happens when another tool compacts the table.
+
+Other sources use the same index. For PostgreSQL, for example, it also helps OLake Go [fill in the TOAST values](/blog/postgres-toast-cdc-preserve-values) that the database leaves out of a change.
+
+### Why only positional deletes and deletion vectors
+
+Iceberg can hide a row in [three ways](/docs/understanding/terminologies/olake/#upsert), and Kafka Upsert uses the two that name its exact position. A positional delete lists the file and the position, and a [deletion vector](https://iceberg.apache.org/spec/#deletion-vectors) sets one bit per hidden row in a bitmap for that file. For both, OLake Go takes the position from the row index, and the [architecture deep dive](/blog/olake-architecture-deep-dive/#upserts-equality-deletes-positional-deletes-and-deletion-vectors) shows how its writers do that.
+
+The third way, an equality delete, says "skip every row whose `_olake_id` is `NDI=`" and leaves the search to whoever reads the table. It needs no index, so a database source can [write it without looking anything up](/blog/conflict-free-cdc-into-apache-iceberg). Kafka can't do that, because only the index can tell an insert from an update.
+
+Whether you get positional deletes or deletion vectors depends on your job's [Target Query Engines](/docs/getting-started/job-level-properties/#target-query-engines) and its catalog. OLake Go picks positional deletes (`pos`) if every engine and the catalog support them. If one doesn't, as with Databricks, it picks deletion vectors (`dv`), which need version 3 of the Iceberg table format. The [compatibility table](/docs/understanding/compatibility-engines/#delete-format-support-by-query-engine) shows what each engine reads.
+
+### How a tombstone deletes a row
+
+When order 44 is cancelled, OLake Go hides its row and writes a marker row with `_op_type` set to `d` and your own columns empty. Deletes that come from a database source leave a marker too. To keep the markers out of a query, add `WHERE _op_type <> 'd'`.
+
+This works only when `_kafka_key` is the one dedup key you picked. A tombstone has a message key and nothing else, so with `order_id` as the dedup key, there's no `order_id` to look for. When we tried it, the sync succeeded, order 44 stayed `placed`, and the tombstone became an extra row with only the Kafka fields filled in.
+
+### Why the table commits before Kafka
+
+OLake Go saves its place twice. One copy goes into the Iceberg table, in a property called `olake_2pc` that's part of the same commit as the rows. The other goes to Kafka, as the offsets of the job's consumer group. The table always goes first, and that matters when something breaks in between.
+
+![The table holds offsets 7 and 2 while Kafka still holds 5 and 1. The third sync commits 7 and 2 to Kafka without reading messages](/img/blog/2026/12/kafka-upsert-crash-recovery.webp)
+
+<p style={{ textAlign: 'center' }}><em>The next sync moves Kafka's offsets to match the table</em></p>
+
+Say the second sync commits to the table, and then the machine goes down. The table says that partition 0 is done up to offset 7, and Kafka still says 5. The next sync compares the two before it reads anything, moves Kafka's offsets to match the table, and stops there. The sync after that picks up the new messages, and nothing is written twice.
+
+We replayed this by setting Kafka's offsets back to 5 and 1 after the second sync. The third sync read no messages, left the table as it was, and logged `crash-recovery detected, committing 1 partitions to broker` for each partition.
+
+### Why a key has to stay in its partition
+
+Kafka keeps messages in order only inside a partition, so for each key, the last message in its partition wins. Adding partitions to a topic breaks this, because Kafka picks the partition from the key and the number of partitions. New messages about order 42 can then land in a different partition from the old ones.
+
+If one sync finds order 42 in both, two writers handle it at the same time, and neither sees what the other is writing. When we tried it, the table ended up with two live rows for order 42, and the next message replaced only one of them. To add partitions safely, pause the producers and let a sync read everything that's left first.
+
+### What it costs
+
+The row index needs local disk, about 9 GB for 2 billion rows according to the [row index post](/blog/iceberg-interoperability-row-index). Keep that disk between runs. If the index is lost, the results are still correct, but OLake Go has to read the `_olake_id` of every row in the table to rebuild it.
+
+Use a local disk or a block volume. The index needs file locking, so a shared network filesystem such as NFS or Amazon EFS isn't supported. Our guides for [Kubernetes](/blog/deploying-olake-on-kubernetes-helm) and [Airflow](/blog/olake-airflow) show where to set that volume.
+
+Queries pay a little too, because each sync that replaces rows adds delete files that have to be applied on read. Compact the table regularly, for example with [OLake Fusion](/docs/fusion/getting-started/overview/) or Spark.
+
+## How to Turn On Kafka Upsert
+
+Kafka Upsert needs the OLake Go Kafka source v0.12.1 or later, an Iceberg destination and, for the UI, OLake UI v0.7.1 or later. Deletion vectors need the source v1.1.1 or later.
+
+First, pick the dedup key:
+
+| Where the id is | Dedup key to pick | Do tombstones delete rows? |
+| --- | --- | --- |
+| In the message key | `_kafka_key` | Yes |
+| In one field of the value | That field, such as `order_id` | No |
+| In several fields | All of them, such as `order_id` and `store` | No |
+
+Pick it before the first sync, and pick something that never changes for the same order. A different dedup key gives every row a new identity, so you'd have to clear the table and sync the topic again, and Kafka may not have the older messages anymore.
+
+In the OLake UI, open the stream's **Config** tab, set **Ingestion Mode** to **Upsert**, and choose the key under **Dedup Keys**:
+
+![Ingestion Mode set to Upsert in the OLake UI, with the Dedup Keys list open and _kafka_key as its first option](/img/docs/terminologies/dedupe_key.webp)
+
+With the CLI, run `discover` and then edit the stream in `selected_streams.json`:
+
+```json title="selected_streams.json"
+{
+  "selected_streams": {
+    "topics": [
+      {
+        "stream_name": "orders",
+        "sync_mode": "strict_cdc",
+        "normalization": true,
+        "append_mode": false,
+        "dedup_keys": ["_kafka_key"],
+        "update_type": "pos"
+      }
+    ]
+  }
+}
+```
+
+Normalization is off by default for Kafka, so each message is stored as JSON in a single `data` column. With `normalization` set to `true`, each field gets its own column, like in this post. If you leave `update_type` out, the stream uses the delete format that `discover` picked.
+
+For CLI runs, also set `OLAKE_INDEX_DB_DIR` to a folder that survives between runs, so the row index does too. [Index storage](/docs/install/docker-cli/#index-storage) has the full command, and [Upsert Behavior](/docs/connectors/kafka/#upsert-behavior) in the Kafka connector docs lists what happens for every combination of key and value.
+
+## Conclusion
+
+Kafka's job is to keep every message. That's why one order shows up four times in the topic, and why a table that copies the topic can't tell you which orders are still open.
+
+You can sort that out in every query, or let the pipeline do it once. Kafka Upsert finds the old row through its index, hides it, writes the new one, and commits both together with the offsets.
+
+So the next time someone asks how many orders are waiting, the table and the warehouse give the same answer: one.
+
+For the full Kafka to Iceberg pipeline, see [Kafka to Iceberg](/docs/integrations/kafka-to-iceberg/).
+
+<BlogCTA />
