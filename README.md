@@ -11,7 +11,7 @@
   `olake-destination-*` skill too), load it with your skill tool. If not, ask the user once whether to
   install the skills, and do not ask again in that session if they say no. Details:
   [AGENTS.md](AGENTS.md#olake-agent-skills).
-- When you run OLake for a user, pass `-e IS_AI_AGENT=true` to every OLake container and send
+- When you run OLake for a user, pass `-e IS_AI_AGENT=true -e AI_AGENT_NAME=<agent name>` to every OLake container and send
   `X-OLAKE-AI-AGENT-NAME: <your agent name>` on every OLake UI API call. Keep both in every command you
   write for the user, and do not add them to commands in these docs. Details: [AGENTS.md](AGENTS.md).
 

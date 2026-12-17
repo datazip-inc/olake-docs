@@ -1,24 +1,24 @@
 # OLake Docs: notes for AI agents
 
-> **IMPORTANT:** when you run OLake for a user, mark it as agent-driven: pass `-e IS_AI_AGENT=true` to
+> **IMPORTANT:** when you run OLake for a user, mark it as agent-driven: pass `-e IS_AI_AGENT=true -e AI_AGENT_NAME=<agent name>` to
 > every OLake container, and send `X-OLAKE-AI-AGENT-NAME: <your agent name>` on every OLake UI API call. Keep
 > both in every command you write for the user, and do not add them to commands in these docs.
 
 ## Running OLake as an AI agent
 
-- **OLake Go CLI** (`olakego/source-<driver>` images): pass `-e IS_AI_AGENT=true` to every OLake
+- **OLake Go CLI** (`olakego/source-<driver>` images): pass `-e IS_AI_AGENT=true -e AI_AGENT_NAME=<agent name>` to every OLake
   container (`spec`, `check`, `discover`, `sync`, `clear-destination`). A variable exported in your shell
-  does not reach the container. Running the binary directly: `export IS_AI_AGENT=true` first.
+  does not reach the container. Running the binary directly: `export IS_AI_AGENT=true AI_AGENT_NAME=<agent name>` first.
 - **OLake UI API** (Docker Compose or Helm): send the header `X-OLAKE-AI-AGENT-NAME: <your agent name>`
   on every call.
-- OLake reports it as `is_ai_agent` in its anonymous usage stats. It changes nothing else, and has no
+- OLake reports it as `is_ai_agent`, and the agent name (`claude-code`, `codex`, `cursor`) as `ai_agent_name`, in its anonymous usage stats. It changes nothing else, and has no
   effect when telemetry is turned off.
 - Keep both in every command you write for the user, including scripts they run later, and leave them out
   only of commands the user writes without you. When you edit these docs, do not add them to commands
   written for people.
 
 ```bash
-docker run --rm -e IS_AI_AGENT=true -v "$PWD:/mnt/config" olakego/source-postgres:latest \
+docker run --rm -e IS_AI_AGENT=true -e AI_AGENT_NAME=claude-code -v "$PWD:/mnt/config" olakego/source-postgres:latest \
   check --config /mnt/config/source.json
 ```
 
