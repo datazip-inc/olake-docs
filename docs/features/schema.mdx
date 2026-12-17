@@ -29,7 +29,7 @@ Schema evolution refers to changes in your database structure like adding, remov
 
 | Change Type                  | How OLake Go Detects & Handles It                                                                                                                                                                                                                                                                                                                                 | Typical Pipeline Impact                                               | Extra Details & Tips                                                                                                                                                                       |
 |------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Adding a column**          | OLake Go adds the column when records carrying it arrive. On Iceberg, the column gets a new field ID in the table schema. On Parquet, new files contain the column and older files do not.<br /><br />The column is written without a new discovery when **Sync new columns automatically** is on (the default in OLake UI) or when the stream has no column selection. With the toggle off, the column is skipped until you select it in **Edit Streams**.                                                    | **No breakage.** Rows written before the change have no value for the column.       |  If the source back-fills historical rows, CDC captures them as updates. Watch write throughput if the back-fill is large.                                                                                                                                       |
+| **Adding a column**          | OLake Go adds the column when records carrying it arrive. On Iceberg, the column gets a new field ID in the table schema. On Parquet, new files contain the column and older files do not.<br /><br />The column is written without a new discovery when **Sync new columns automatically** is on (the default in OLake UI) or when the stream has no column selection. With the toggle off, the column is skipped until you select it in **Edit Streams**.                                                    | **No breakage.** Rows written before the change have no value for the column.       |  Filling the new column for existing rows makes OLake Go sync every one of those rows again. On a large table, expect a burst of writes.         |
 | **Deleting a column** |  New rows no longer carry the column, so OLake Go writes no value for it and queries return `NULL` for those rows. OLake Go never drops a destination column.<br />On Iceberg, the column stays in the table schema, so old snapshots remain queryable.<br />The next discovery (**Edit Streams** in OLake UI, or `discover`) removes it from the stream's column list.                                                                   | **No breakage.** The column stays in the destination and is `NULL` for new rows. | • BI tools keep working but show the column empty for new rows. Tell downstream users about the change.<br />• To remove the column from an Iceberg table, run `ALTER TABLE ... DROP COLUMN` in your query engine. |
 | **Renaming a column**        | OLake Go sees a rename as a new column.<br />→ The old column stays in the destination and gets no new values.<br />→ The new name is added as a new column, as in **Adding a column**. | **No breakage.** Values before the rename are in the old column; values after it are in the new one.                                                      | • Update downstream queries to use the new column name.<br />• To read across the rename, use `COALESCE(new_name, old_name)`.                                                                               |
 | **JSON / Semi-structured key add / remove / rename** |  With Normalization on, each top-level key becomes a column. A nested object or array is stored as one JSON string column.<br />• An added top-level key becomes a new column.<br />• A removed key gets no new values.<br />• A renamed key is treated as "remove + add".<br />• Changes inside a nested object change only the JSON string, not the schema.                                                                                     | **No breakage.**                                                      |                                                                                                                                                                                            |
@@ -55,55 +55,6 @@ Schema data type changes are changes to the type of an existing column, for exam
 - **Parquet** has no table schema. OLake Go widens the column in the files it writes and never fails a sync on a type mix.
 
 ### Supported Data Type Conversions
-<!-- 
-<Tabs queryString="handling-incompatible-data-types" groupId="handling-incompatible-data-types">
-  <TabItem value="iceberg" label="Iceberg" default>
-
-      | From          | To                          | Notes                                                 |
-      | ------------- | --------------------------- | ----------------------------------------------------- |
-      | INT           | LONG (BIGINT) | Widening integers is safe              |
-      | FLOAT         | DOUBLE                      | Promoting to higher precision works without data loss |
-      | DATE          | TIMESTAMP     | Dates can be safely converted to timestamp           |
-      | INT, LONG, FLOAT, DOUBLE | STRING | If the destination data type is string, and incoming values are numeric, then the values are converted and stored as string. |
-
-      When a source value's data type has a smaller range or precision than the destination column's type, OLake Go handles it seamlessly. For example, if the destination column is defined as BIGINT but the incoming values are INT, OLake Go recognizes that every INT value falls within BIGINT's range and simply stores the values without error. 
-
-  </TabItem>
-  <TabItem value="parquet" label="Parquet">
-
-    ```text
-                            5 (String)
-                               /               
-                 3 (Float64)  /                  
-                             /  \                 
-                 2 (Int64)  /    \ 4 (Float32)   
-                           /                      
-                1 (Int32) /                      
-                         /                      
-               0 (Bool) /                      
-    ```
-
-    For Parquet destinations, OLake Go supports widening type conversions in this order:
-
-    **BOOLEAN** → **INT32** → **INT64 (LONG)** → **FLOAT64 (DOUBLE)** → **STRING**
-
-    **FLOAT32** → **FLOAT64 (DOUBLE)** → **STRING**
-
-    This means a type can be converted to any type on its right. For example:
-    - **BOOLEAN** can be converted to **INT32**, **INT64 (LONG)**, **FLOAT64 (DOUBLE)**, or **STRING**
-    - **INT32** can be converted to **INT64 (LONG)**, **FLOAT64 (DOUBLE)**, or **STRING**
-    - **INT64 (LONG)** can be converted to **FLOAT64 (DOUBLE)** or **STRING**
-    - **FLOAT32** can be converted to **FLOAT64 (DOUBLE)** or **STRING**
-    - **FLOAT64 (DOUBLE)** can be converted to **STRING**
-  </TabItem>
-</Tabs>
-
-:::caution
-- Iceberg v2 supports widening type changes only. Narrowing changes (e.g., `BIGINT` to `INT`) along with any other data type changes will result in an errror as are not supported.
-- Parquet files are immutable. Existing files cannot be modified in place, so in-place data type changes and schema evolution at the file level are not supported.
-:::
-
---- -->
 
 <Tabs queryString="destination" groupId="destination">
   <TabItem value="iceberg" label="Iceberg" default>
@@ -135,7 +86,13 @@ A `long` value above 2^53 (9,007,199,254,740,992) loses precision when it is sto
 
 **Values that fail the sync.** OLake Go never narrows a column, for example from `long` to `int`. Any value not listed above fails the sync.
 
-To move a column to a type it cannot be promoted to, run [Clear Destination](/docs/getting-started/job-leveination) for the stream so the table is recreated.
+The sync stops with this error, naming the column and both types:
+
+```text
+failed to validate schema for field[<column>] (detected two different types in batch), expected type: <column type>, detected type: <value type>
+```
+
+To move a column to a type it cannot be promoted to, run [Clear Destination](/docs/getting-started/job-level-properties/#8-clear-destination) for the stream so the table is recreated.
 
   </TabItem>
   <TabItem value="parquet" label="Parquet">
@@ -186,49 +143,6 @@ Parquet keeps no schema at the destination. Each sync starts from the column typ
   </TabItem>
 </Tabs>
 
-<!-- ### Handling Incompatible Data Type Changes
-
-<Tabs queryString="handling-incompatible-data-types" groupId="handling-incompatible-data-types">
-  <TabItem value="iceberg" label="Iceberg" default>
-    For data type changes not supported by Iceberg v2: 
-      1. **(INT, LONG, FLOAT, DOUBLE) ➡ STRING** - OLake Go provides enhanced type conversion handling. At the destination if the data type is string, and incoming values are numeric, then the values are converted and stored as string.
-      2. Narrowing Type Conversions like: 
-         - **BIGINT to INT** 
-         - **DOUBLE to FLOAT**
-
-         When a source value's data type has a smaller range or precision than the destination column's type, OLake Go treats this as a narrowing conversion and handles it seamlessly. For example, if the destination column is defined as BIGINT but the incoming values are INT, OLake Go recognizes that every INT value falls within BIGINT's range and simply stores the values without error. This validation step ensures that compatible, smaller-range types are accepted even when Iceberg v2 would flag a mismatch.
-
-      :::tip
-      Any other incompatible data type change fails the sync, as listed under [Unsupported Data Type Conversions](#unsupported-data-type-conversions). A Dead Letter Queue (DLQ) column that would keep these values is on the [OLake Go roadmap](https://github.com/datazip-inc/olake-go/issues/265) and is not available yet.
-      :::
-  </TabItem>
-  <TabItem value="parquet" label="Parquet">
-    For Parquet destinations, OLake Go supports widening type conversions in this order:
-
-    **BOOLEAN** → **INT64** → **FLOAT64** → **STRING**
-
-    This means a type can be converted to any type on its right. For example:
-    - **BOOLEAN** can be converted to **INT64**, **FLOAT64**, or **STRING**
-    - **INT64** can be converted to **FLOAT64** or **STRING**
-    - **FLOAT64** can be converted to **STRING**
-  </TabItem>
-</Tabs>
-
-### Unsupported Data Type Conversions
-
-<Tabs queryString="unsupported-data-type-conversions" groupId="unsupported-data-type-conversions">
-  <TabItem value="iceberg" label="Iceberg" default>
-    The data type changes listed below are unsupported in Iceberg v2 and OLake Go. Attempting these will result in sync failure.
-
-    1. Attempting to write a `FLOAT` value into an `INT` column.
-    2. Attempting to write a `STRING` value into `INT/DOUBLE/LONG/FLOAT` column.
-  </TabItem>
-  <TabItem value="parquet" label="Parquet">
-    The data type changes listed below are unsupported in Parquet and OLake Go. Attempting these will result in sync failure.
-    - `STRING` cannot be converted to `FLOAT64`, `INT64`, or `BOOLEAN`
-  </TabItem>
-</Tabs> -->
-
 ### Decimal Columns
 
 For jobs created on OLake Go **v1.2.0 and above**, decimal source columns land as a decimal type. Float, double and real columns keep their float types, and integer columns keep integer types. In Oracle, `NUMBER(p,0)` counts as an integer column and lands as int or bigint.
@@ -274,156 +188,6 @@ Widening a column past 18 digits, such as `DECIMAL(18,4)` to `DECIMAL(20,4)`, st
 
   </TabItem>
 </Tabs>
-
-<!-- ## Example Scenarios
-
-<Tabs queryString="example-scenarios" groupId="example-scenarios">
-
-<TabItem value="iceberg" label="Iceberg" default>
-
-### Scenario 1: Adding a Column in Source
-
-When a new column appears in your source data:
-
-- OLake Go automatically detects the new column
-- New columns are synced automatically only when **Sync new columns automatically** is enabled. If not user has to manually select those columns to be included in the sync
-- The column is added to your destination schema
-- New data includes values for this column
-- Historical data has null values for this column
-
-### Scenario 2: Adding a Table / Collection in Source
-
-When a new table appears in your source database:
-
-- The new table appears in the Streams list the next time you open **Edit Streams** in OLake UI (which runs discover) or run `discover`. Scheduled syncs do not discover new tables
-- The table is synced only when you explicitly enable it for the job
-- Once enabled, OLake Go creates the destination table and starts syncing using your configured sync mode
-
-### Scenario 3: Table Name Change
-
-When a table name changes in your source database:
-
-- OLake Go discovers the renamed table as a **new** table in the streams list on the next run
-- The table must be explicitly selected again for sync
-- Once selected, OLake Go creates a new destination table for the new name
-- The old destination table keeps its previous name and is not populated with new data
-
-### Scenario 4: Widening Type Conversion
-
-The following conversions are handled:
-- **INT → BIGINT**
-- **FLOAT → DOUBLE**
-
-When a column data type is `INT` and it encounters `BIGINT` type or when a `FLOAT` column encounters a `DOUBLE` type:
-
-- OLake Go detects the widening type change
-- Column type is updated in the destination
-- All values are properly converted
-- Pipeline continues without interruption
-
-### Scenario 5: Incompatible Type Change
-
-The following conversions are handled:
-- **INT → STRING**
-- **BIGINT → STRING**
-- **FLOAT → STRING**
-- **DOUBLE → STRING**
-
-When a column data type is `STRING` and it encounters `NUMERIC` type:
-
-- OLake Go detects the incompatible type change
-- Numeric values are converted to their string representation
-- Converted values are stored as strings in the destination
-- Pipeline continues without interruption
-
-For more detailed information on Iceberg's schema evolution capabilities, refer to the [Apache Iceberg documentation](https://iceberg.apache.org/spec/#schema-evolution).
-
-</TabItem>
-
-<TabItem value="parquet" label="Parquet">
-
-### Scenario 1: Adding a Column in Source
-
-When a new column appears in your source data:
-
-- OLake Go automatically detects the new column
-- New columns are synced automatically only when **Sync new columns automatically** is enabled. If not user has to manually select those columns to be included in the sync
-- The column is added to your destination schema
-- New data includes values for this column
-- Historical data has null values for this column
-
-### Scenario 2: Adding a Table / Collection in Source
-
-When a new table appears in your source database:
-
-- OLake Go automatically detects the new table on the next scheduled run and lists it in the UI
-- The table is synced only when you explicitly enable it for the job
-- Once enabled, OLake Go creates the destination table and starts syncing using your configured sync mode
-
-### Scenario 3: Table Name Change
-
-When a table name changes in your source database:
-
-- OLake Go discovers the renamed table as a **new** table in the streams list on the next run
-- The table must be explicitly selected again for sync
-- Once selected, OLake Go creates a new destination table for the new name
-- The old destination table keeps its previous name and is not populated with new data
-
-### Scenario 4: Widening Type Conversion
-
-The following conversions are handled:
-- **INT32 → INT64 (LONG)**
-- **INT64 (LONG) → FLOAT64 (DOUBLE)**
-- **FLOAT32 → FLOAT64 (DOUBLE)**
-
-When a column data type is `INT32` and it encounters `INT64(LONG)`, when an `INT64(LONG)` column encounters `FLOAT64(DOUBLE)`, or when a `FLOAT32` column encounters `FLOAT64(DOUBLE)`:
-
-- OLake Go detects the widening type change
-- Column type is updated for newly written Parquet files
-- All values are properly converted
-- Older Parquet files retain their original column type
-- Pipeline continues without interruption
-
-### Scenario 5: Boolean to Other Data Type Conversion
-
-The following conversions are handled:
-- **BOOLEAN → INT32**
-- **BOOLEAN → INT64 (LONG)**
-- **BOOLEAN → FLOAT64 (DOUBLE)**
-- **BOOLEAN → STRING**
-
-When a column data type is `BOOLEAN` and it encounters `INT32`, `INT64(LONG)`, `FLOAT64(DOUBLE)`, or `STRING`:
-
-- OLake Go detects the type change
-- Column type is updated for newly written Parquet files
-- Boolean values are properly converted
-- Older Parquet files retain their original column type
-- Pipeline continues without interruption
-
-### Scenario 6: Widening to String
-
-The following conversions are handled:
-- **INT32 → STRING**
-- **INT64 (LONG) → STRING**
-- **FLOAT32 → STRING**
-- **FLOAT64 (DOUBLE) → STRING**
-
-When a column widens to `STRING` and incoming values are numeric:
-
-- OLake Go detects the type change
-- Numeric values are converted to their string representation
-- Converted values are stored as strings in newly written Parquet files
-- Pipeline continues without interruption
-
-</TabItem>
-
-</Tabs>
-
-:::important One-way type conversions
-Type conversions in OLake Go are one-way. When a column is promoted to a wider or more general type for example, `INT` to `BIGINT` in Iceberg, or `BOOLEAN` to `INT32` in Parquet that change is permanent for the column. OLake Go does not support converting back to a narrower or more specific type. Once a column has been widened, all future values are written using the widened column type only.
-:::
-
---- -->
 
 ## Example Scenarios
 
