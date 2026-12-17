@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import clsx from 'clsx'
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext'
 import { PiChatCircleDots } from 'react-icons/pi'
+import { useMove } from './useMove'
 
 const loadChatPanel = () => lazy(() => import('./ChatPanel'))
 
@@ -25,11 +26,13 @@ class PanelBoundary extends React.Component<
 }
 
 const BUTTON =
-  'lk-press flex h-[52px] w-[52px] items-center justify-center rounded-[999px] border border-solid ' +
+  'lk-press flex h-[52px] w-[52px] touch-none items-center justify-center rounded-[999px] border border-solid ' +
   'border-olake-btn-border bg-olake-blue text-olake-on-blue shadow-[var(--olake-shadow-menu)] ' +
   'transition-all hover:bg-olake-blue-hover hover:scale-105 active:scale-95'
 
 const MOBILE_BELOW_PX = 640
+const MOBILE_MARGIN_PX = 16
+const DESKTOP_MARGIN_PX = 20
 
 function useIsMobile() {
   const [mobile, setMobile] = useState(false)
@@ -52,6 +55,7 @@ export default function AskOlake() {
   const isMobile = useIsMobile()
   const [isReady, setIsReady] = useState(false)
   useEffect(() => setIsReady(true), [])
+  const move = useMove(isMobile ? MOBILE_MARGIN_PX : DESKTOP_MARGIN_PX, isOpen)
 
   const openChat = useCallback(() => {
     setHasOpened(true)
@@ -84,10 +88,11 @@ export default function AskOlake() {
 
   return (
     <div
+      ref={move.boxRef}
+      style={move.position}
       className={clsx(
         'fixed print:hidden',
-        isOpen ? 'z-[250]' : 'z-[39]',
-        isMobile ? 'right-[16px] bottom-[16px]' : 'right-[20px] bottom-[20px]',
+        isOpen ? 'z-[250]' : move.isOverNavbar ? 'z-[201]' : 'z-[39]',
         !isMobile && 'flex flex-col items-end gap-[12px]'
       )}
     >
@@ -99,6 +104,7 @@ export default function AskOlake() {
               captchaSiteKey={captchaSiteKey}
               isOpen={isOpen}
               isMobile={isMobile}
+              moveHandle={move.handle}
               onClose={closeChat}
             />
           </Suspense>
@@ -112,7 +118,10 @@ export default function AskOlake() {
           aria-label={isOpen ? 'Close Ask OLake' : 'Open Ask OLake'}
           aria-expanded={isOpen}
           className={BUTTON}
-          onClick={isOpen ? closeChat : openChat}
+          {...move.handle}
+          onClick={(e) => {
+            if (!move.endsMove(e)) (isOpen ? closeChat : openChat)()
+          }}
         >
           <PiChatCircleDots size={24} aria-hidden='true' />
         </button>
