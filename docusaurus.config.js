@@ -318,8 +318,6 @@ const config = {
 
     ['./src/plugins/navbar-breakpoint/index.js', {}],
 
-    ['./src/plugins/indexnow/index.js', {}],
-
     [
       '@docusaurus/plugin-content-docs',
       {

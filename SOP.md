@@ -737,13 +737,15 @@ The project integrates with several third-party services and plugins to enhance 
 #### 4.8.7 IndexNow
 
 - **Purpose**: Automatically notifies IndexNow-participating search engines (Bing, Yandex, Naver, Seznam and others; not Google) when content is updated, speeding up indexing
-- **Configuration**: Custom plugin located at `src/plugins/indexnow/index.js`
+- **Configuration**: Script `scripts/indexnow-submit.mjs`, run by the "Deploy to Cloudflare" job in `.github/workflows/deploy.yml`
 - **How it works**:
-  - After each build, the plugin reads the generated sitemap
-  - Extracts all URLs from the sitemap
-  - Submits them to the shared IndexNow endpoint (api.indexnow.org), which forwards them to all participating engines; HTTP 200 and 202 count as success, the status is logged, and a failure never fails the build. Runs only on a push to master
+  - Before the deploy, the job saves the sitemap that is live on olake.io
+  - After the deploy and its tests, the script compares the new sitemap with it and picks the pages that are new, removed, or have a new `lastmod` date
+  - Submits them to the shared IndexNow endpoint (api.indexnow.org), which forwards them to all participating engines; HTTP 200 and 202 count as success, the status is logged, and a failure never fails the deploy. Runs only for the olake.io deploy from master
+  - To send every page once, for example to clear a backlog, run the Deploy workflow by hand with **indexnow_all** checked
+  - Try it without sending anything: `node scripts/indexnow-submit.mjs build/sitemap.xml previous-sitemap.xml --dry-run`
   - Helps get new content indexed faster than waiting for search engines to crawl naturally
-- **API Key**: Stored in `INDEXNOW_KEY` environment variable (also hardcoded as fallback)
+- **API Key**: Stored in `INDEXNOW_KEY` environment variable (also hardcoded as fallback); the key file is `static/indexnow-key.txt`, served at https://olake.io/indexnow-key.txt
 
 ## 5. Content Management
 
@@ -1103,8 +1105,8 @@ After each deployment, the following happens automatically:
    - Helps search engines discover new and updated content
 
 2. **IndexNow Notification**:
-   - IndexNow plugin automatically notifies Bing and Yandex
-   - Sends list of all URLs from sitemap
+   - After the Cloudflare deploy, `scripts/indexnow-submit.mjs` notifies Bing, Yandex and the other IndexNow engines
+   - Sends only the pages that are new, removed or changed since the previous deploy
    - Speeds up indexing of new content
 
 3. **Algolia Search Indexing**:
