@@ -115,7 +115,7 @@ const FIELDS = [
     authTypes: [AUTH_NONE],
     parameter: 'aws_access_key',
     required: true,
-    sample: 'any',
+    sample: 'XXX',
     description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
   },
   {
@@ -123,7 +123,7 @@ const FIELDS = [
     authTypes: [AUTH_NONE],
     parameter: 'aws_secret_key',
     required: true,
-    sample: 'any',
+    sample: 'XXX',
     description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
   },
   {
