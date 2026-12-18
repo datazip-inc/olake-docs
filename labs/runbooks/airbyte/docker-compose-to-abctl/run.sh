@@ -56,6 +56,12 @@ NS=airbyte-abctl
 # logging.
 export DO_NOT_TRACK=1
 export TRACKING_STRATEGY=logging
+# abctl runs with HOME=$LAB_HOME, which hides the Docker context in ~/.docker. Without DOCKER_HOST it
+# looks only for /var/run/docker.sock, which Docker Desktop for Mac does not always create.
+if [[ -z "${DOCKER_HOST:-}" ]]; then
+  DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+  export DOCKER_HOST
+fi
 
 say() { printf '\n## %s\n' "$*"; }
 stamp() { date -u '+%Y-%m-%d %H:%M:%S UTC'; }

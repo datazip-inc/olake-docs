@@ -15,10 +15,10 @@
 #   ./run.sh subject         error code 40401: a sink looks up a subject that does not exist; a source may not register
 #   ./run.sh schema-id       error code 40403: the sink asks a registry that does not hold the schema ID
 #   ./run.sh registry-down   the registry is stopped while sinks start, with and without errors.tolerance=all
-#   ./run.sh all             every step from up to registry-down in order, each captured under logs/kafka-connect-<version>/
+#   ./run.sh all             every step from fetch to registry-down in order, each captured under logs/kafka-connect-<version>/
 #   ./run.sh down            remove the containers (./work stays; delete it by hand)
 #
-# Old Kafka Connect (amd64 image, slow on Apple silicon), with the Avro converter 7.0.1 that the
+# Old Kafka Connect (amd64 and arm64 builds; slow only when the amd64 build runs under emulation), with the Avro converter 7.0.1 that the
 # image carries in /kafka/libs:
 #   CONNECT_IMAGE=quay.io/debezium/connect:1.9.7.Final ./run.sh all
 set -euo pipefail
@@ -41,7 +41,7 @@ RUNNING='RUNNING tasks=\[RUNNING\]'
 MARK=0
 PUT_CODE=""
 
-# Seconds to let a connector settle. The 1.9 image is built for x86 and runs under emulation on Apple silicon.
+# Seconds to let a connector settle. The 1.9 image needs longer, more so when its amd64 build runs under emulation.
 SETTLE="${SETTLE:-$(legacy && echo 20 || echo 8)}"
 
 dc() { docker compose "$@"; }

@@ -29,7 +29,7 @@ Docker with Compose, `curl`, `unzip` and `python3`. The three services have a `m
 
 `up` writes the topics every step reads, so run the steps on a fresh `up`, in this order. `registry-down` stops the registry and starts it again, so run it last. `./run.sh all` runs every step from `fetch` to `registry-down`, captures each one under `logs/kafka-connect-<version>/`, writes `connect-log-excerpt.txt` and removes the containers at the end.
 
-Old Kafka Connect, from an amd64 image (slow on Apple silicon):
+Old Kafka Connect. The image has amd64 and arm64 builds, and is slow only when its amd64 build runs under emulation:
 
 ```bash
 CONNECT_IMAGE=quay.io/debezium/connect:1.9.7.Final ./run.sh all
@@ -92,7 +92,7 @@ Run on 2026-12-14, each version from a fresh `up`. Both runs used `apache/kafka:
 
 ## Limits of these runs
 
-- One machine, Apple silicon. The 1.9.7.Final image ran under x86 emulation.
+- One machine, Apple silicon. The 1.9.7.Final image ran under x86 emulation. Its arm64 build was not run here.
 - Each Avro converter version ran on one worker only. Converter 8.4.1 is built for Java 17 (class file version 61) and cannot load on the Java 11 worker; converter 7.0.1 came with the older image and was not run on Kafka Connect 4.3.1.
 - One Schema Registry version, 8.4.1, for both runs, so the registry's own messages, such as `Subject 'orders-rns-value' not found.`, are those of 8.4.1 in both.
 - Avro only. The Protobuf and JSON Schema converters were not run, nor Apicurio's.

@@ -8,9 +8,9 @@ The steps build on each other: the Compose stack's database is migrated by abctl
 
 ## What you need
 
-Docker with Compose v2 or later, `curl`, `perl`, `python3`, `kubectl` and `helm`. Port 8000 must be free: it is the port of Airbyte's web app and API in both parts, and the port abctl publishes for its ingress. The lab ran with 7.75 GB of memory for Docker and no other containers running.
+Docker with Compose v2 or later, `curl`, `perl`, `python3`, `kubectl` and `helm`. Ports 8000, 8001, 8003 and 8006 must be free. 8000 is the port of Airbyte's web app and API in both parts, and the port abctl publishes for its ingress; the Compose stack also publishes 8001, 8003 and 8006. The lab ran with 7.75 GB of memory for Docker and no other containers running.
 
-abctl keeps its state in `$HOME/.airbyte/abctl`. The script runs every abctl command with `HOME=./work/home`, so it does not touch an installation of your own, but the kind cluster and its container have fixed names (`airbyte-abctl`, `airbyte-abctl-control-plane`): remove your own installation first.
+abctl keeps its state in `$HOME/.airbyte/abctl`. The script runs every abctl command with `HOME=./work/home`, so it does not touch an installation of your own, but the kind cluster and its container have fixed names (`airbyte-abctl`, `airbyte-abctl-control-plane`): remove your own installation first. That `HOME` also hides the Docker context in `~/.docker`, so when `DOCKER_HOST` is not set the script sets it to the current context's endpoint. Without that, on Docker Desktop for Mac without `/var/run/docker.sock`, every abctl step failed with `unable to determine docker installation status: ... unable to create docker client`.
 
 The images take about 26 GB as Docker counts them, layers shared between images counted once per image: the Compose images of 0.63.13, the images of the charts 1.3.1, 1.6.9 and 2.6.0, and two kind node images of about 1.5 GB each. abctl also loads the chart images into the kind node, which takes the same space again until the cluster is removed. Docker Hub allows 100 anonymous pulls an hour from one address. The lab came close to that once, after many `docker manifest inspect` calls during its preparation; the `docs` step now checks Docker Hub with `HEAD` requests, which do not count.
 
