@@ -7,7 +7,7 @@ const PrivacyPolicyPage = () => {
       title="Privacy Policy — OLake™ by Datazip"
       description="Privacy Policy for OLake™ by Datazip. How we collect, use, process, share, and protect your personal data under DPDPA and applicable laws."
       heading="Privacy Policy — OLake™ by Datazip"
-      lastUpdated="Last Updated: 5 February 2026"
+      lastUpdated="Last Updated: 15 December 2026"
     >
 
             <h2>1. INTRODUCTION</h2>
@@ -66,6 +66,8 @@ const PrivacyPolicyPage = () => {
             </ul>
             <p><strong>Customer Data Note:</strong></p>
             <p>OLake is an ingestion product. Depending on your use, you may ingest/replicate datasets that could include personal data. That content is generally treated as customer-controlled data and processed based on the customer&apos;s instructions and applicable agreements.</p>
+            <h3>3.5 Ask OLake</h3>
+            <p>Ask OLake is the chat assistant on our Website. The questions you ask it and the answers it gives are sent to an AI model through OpenRouter, and we keep them for up to 91 days to improve the answers. Its robot check uses Cloudflare Turnstile. To enforce the limits on the number of questions, we keep your IP address only as a keyed one-way hash, for up to 8 days.</p>
 
             <h2>4. HOW WE COLLECT PERSONAL DATA</h2>
             <p>We collect personal data through the following methods:</p>

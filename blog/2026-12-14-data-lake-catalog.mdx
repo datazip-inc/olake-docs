@@ -1,0 +1,193 @@
+---
+slug: data-lake-catalog
+title: "Data Lake Catalog: Architecture, Features & Tools"
+description: "Learn what a data lake catalog is, how it works, its architecture, key features, metadata management, governance, and popular cataloging tools."
+date: 2026-12-14
+authors: [anshika]
+tags: [catalogs, rest-catalog, polaris, metadata, iceberg, lakehouse, olake]
+image: /img/blog/cover/data-lake-catalog-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Data Lake Catalog: Architecture, Features & Tools cover](/img/blog/cover/data-lake-catalog-cover.webp)
+
+A data lake can hold petabytes of files on object storage, but files alone do not tell anyone what a table is, which columns it has, who owns it, or whether it is safe to query. Without that context, a lake slowly turns into a pile of Parquet files that only the engineer who wrote them can find.
+
+A data lake catalog fixes this by keeping track of every dataset in the lake and the metadata that describes it. It is the layer that lets Spark, Trino, Flink, and Snowflake agree on what a table is, and the layer governance teams use to decide who can see it. This guide covers what a data lake catalog is, how it works, the main architectures and types, its role in governance, schema evolution, and lineage, and the open-source and commercial tools teams use today.
+
+## What Is a Data Lake Catalog?
+
+A data lake catalog is a service that stores and serves metadata about the datasets in a data lake. For each table it records the name, namespace, schema, partition layout, physical location on storage, and, depending on the catalog, ownership, descriptions, tags, permissions, and lineage.
+
+The term covers two related but different jobs, and much of the confusion around catalogs comes from mixing them up.
+
+- **Technical (metastore) catalog.** This is what query engines talk to. When Spark runs `SELECT * FROM sales.orders`, it asks the catalog where `orders` lives and which metadata version is current. Hive Metastore, AWS Glue Data Catalog, and Apache Iceberg REST catalogs such as Apache Polaris and Lakekeeper fall into this group.
+- **Business (discovery) catalog.** This is what people talk to. It helps analysts search for datasets, read documentation, see owners, and trace lineage. DataHub, OpenMetadata, Atlan, Collibra, and Alation are common examples.
+
+Some platforms, such as Databricks Unity Catalog, combine both jobs. In a modern lakehouse, the technical catalog is required for tables to work at all, while the business catalog is what makes the lake usable by more than a handful of engineers.
+
+## How a Data Lake Catalog Works
+
+The core job of a technical catalog is simple: map a table name to the current state of that table. How it does that depends on the table format underneath.
+
+In a Hive-style lake, the catalog stores the table's schema, its root directory, and a list of partitions, each pointing to a folder of files. Engines ask the metastore for matching partitions and then list the files inside them. This works, but listing directories on object storage is slow and the catalog has no record of which files belong to a consistent version of the table.
+
+Open table formats like Apache Iceberg move most of that detail out of the catalog and into metadata files stored next to the data. Each Iceberg table has a metadata JSON file that tracks schemas, partition specs, and snapshots, and each snapshot points to manifest files that list the exact data files in that version. The catalog then only has to store one pointer per table: the location of the current metadata file.
+
+A typical read and write cycle looks like this:
+
+1. An engine asks the catalog to load `sales.orders`.
+2. The catalog returns the location of the current metadata file, and, with a REST catalog, often short-lived storage credentials as well.
+3. The engine reads the metadata and manifests, prunes files using column statistics, and scans only what the query needs.
+4. On write, the engine creates new data and metadata files, then asks the catalog to swap the pointer from the old metadata file to the new one.
+5. The catalog performs that swap atomically. If another writer committed first, the request fails and the engine retries on top of the newer version.
+
+That atomic pointer swap is what gives a data lake ACID transactions. Business catalogs sit on top of this flow. They crawl or receive events from the technical catalog, then add descriptions, owners, tags, quality checks, and lineage that people use to find and trust the data.
+
+## Data Lake Catalog Architecture
+
+A data lake catalog sits between the engines that query data and the files that hold it, and in a modern lakehouse it is split across four layers.
+
+![Data lake catalog architecture: query engines, technical catalog, business catalog, table metadata, and object storage](/img/blog/2026/14/data-lake-catalog-architecture.webp)
+
+Engines only ever ask the technical catalog for a pointer, then read metadata and files directly from storage, which keeps the catalog small and fast even for very large tables.
+
+**Query engines.** Spark, Trino, Flink, Snowflake, DuckDB, and other engines connect to the catalog through a client library or the Iceberg REST API. They never need to know where a table lives in advance.
+
+**Technical catalog.** This service holds namespaces, table names, and the pointer to each table's current metadata file. It also handles commits, authentication, permissions, and, in REST catalogs, credential vending. Its own state usually lives in a relational database such as PostgreSQL.
+
+**Business catalog.** A separate service, or a module of a unified platform, ingests metadata from the technical catalog, pipelines, and BI tools. It adds search, documentation, glossary terms, quality signals, and lineage.
+
+**Table metadata and storage.** Metadata files and Parquet, ORC, or Avro data files live together on object storage. Because the detailed metadata sits next to the data rather than inside the catalog, the same tables can be registered in a different catalog without moving a single file.
+
+## Types of Data Lake Catalogs
+
+Data lake catalogs can be grouped by what they track and how engines reach them.
+
+**Hive Metastore-based catalogs.** The Hive Metastore (HMS) was the first widely used lake catalog and is still common in Hadoop and on-premises deployments. It stores metadata in a relational database and exposes a Thrift API that Spark, Hive, Trino, and Impala understand.
+
+**Cloud-managed catalogs.** AWS Glue Data Catalog, Google BigLake metastore, and similar services offer a managed, serverless catalog tied to one cloud provider. They remove the work of running a metastore and integrate with that provider's IAM, query engines, and crawlers.
+
+**Iceberg REST catalogs.** The Iceberg REST Catalog specification defines a standard HTTP API for loading, creating, and committing Iceberg tables. Any engine that speaks the protocol can use any catalog that implements it. Apache Polaris, Lakekeeper, Project Nessie, Apache Gravitino, and the REST endpoints of Unity Catalog, AWS Glue, and Snowflake all follow this spec.
+
+**JDBC catalogs.** Iceberg also supports storing table pointers in a plain relational database such as PostgreSQL. It is easy to stand up and useful for smaller setups or testing.
+
+**Version-controlled catalogs.** Project Nessie and lakeFS add Git-like branches, tags, and commits across many tables at once, so teams can test changes on a branch and merge them atomically.
+
+**Business and discovery catalogs.** DataHub, OpenMetadata, Amundsen, Atlan, Collibra, and Alation focus on search, documentation, ownership, lineage, and governance workflows across the whole data stack, not just the lake.
+
+| Catalog type | Main job | Examples |
+| --- | --- | --- |
+| Hive Metastore | Table and partition metadata over Thrift | Apache Hive Metastore |
+| Cloud-managed | Serverless metadata tied to one cloud | AWS Glue Data Catalog, BigLake metastore |
+| Iceberg REST | Standard HTTP API for Iceberg tables | Apache Polaris, Lakekeeper, Gravitino |
+| JDBC | Table pointers in a relational database | Iceberg JDBC catalog on PostgreSQL |
+| Version-controlled | Branches and commits across tables | Project Nessie, lakeFS |
+| Business and discovery | Search, ownership, lineage, governance | DataHub, OpenMetadata, Atlan, Collibra |
+
+## Data Lake Catalog and Data Governance
+
+Governance in a data lake depends on knowing what exists, who owns it, and who is allowed to use it. The catalog is where all three answers live, which makes it the natural enforcement point for governance policies.
+
+A catalog supports governance in four main ways. It records ownership and stewardship, so every table has a named team responsible for its quality. It stores classifications and tags, such as `pii` or `finance`, that policies can reference. It enforces access rules when engines load tables, so permissions apply the same way across Spark, Trino, and other tools. It also keeps audit logs of who read or changed which tables and when, which compliance teams need for regulations like GDPR and HIPAA.
+
+The practical benefit is consistency. When governance lives in each engine separately, a column masked in one tool can still be read in full through another. Centralizing those rules in the catalog closes that gap.
+
+## Schema Management and Evolution
+
+Schemas in a data lake change constantly as upstream applications add fields, rename columns, or widen types. The catalog and table format together decide whether those changes are safe or whether they quietly break downstream queries.
+
+In Hive-style tables, columns are matched by name or position, so renaming or reordering a column can make old files return wrong values. Apache Iceberg avoids this by assigning every column a unique ID that never changes. Adding, dropping, renaming, and reordering columns, as well as widening types such as `int` to `long`, become metadata-only operations that do not rewrite data files. Every schema version stays in the table metadata, so time travel queries read older snapshots with the schema that was current at the time.
+
+The catalog's role is to commit those schema changes atomically and expose the current schema to every engine. Pipelines that land data in the lake, such as CDC tools replicating from operational databases, rely on this to apply upstream schema changes automatically instead of failing the job.
+
+## Data Lineage and Impact Analysis
+
+Lineage records how data moves and changes: which source tables feed a given table, which jobs transform it, and which dashboards, models, or exports depend on it. Catalogs collect lineage by parsing SQL, reading orchestrator metadata from tools like Airflow and dbt, or receiving events through the OpenLineage standard.
+
+Lineage answers two questions teams ask every week. The first is root cause: when a dashboard shows a wrong number, lineage traces it back through each transformation to the source that changed. The second is impact analysis: before someone drops a column or changes a pipeline, lineage shows every downstream asset that will break, along with its owner.
+
+Column-level lineage is the most useful form, because it shows that `revenue` in a finance report comes from `amount` in the orders table, rather than only linking the two tables. Business catalogs such as DataHub, OpenMetadata, and Unity Catalog provide this view, while most purely technical catalogs do not track lineage at all.
+
+## Data Lake Catalog Integration With Storage Systems
+
+A catalog never stores the data itself. It points to files on object storage such as Amazon S3, Google Cloud Storage, Azure Data Lake Storage, or S3-compatible systems like MinIO, and on HDFS in older on-premises setups.
+
+Integration with storage comes down to three things. First, the catalog needs a warehouse location, the root path where new tables are created. Second, engines need permission to read and write the files the catalog points to. Older setups gave every engine broad bucket-level credentials, while modern REST catalogs use credential vending, handing out short-lived, table-scoped credentials only after checking the caller's permissions. Third, the catalog's pointers must stay consistent with what is actually on storage, which is why table maintenance jobs that compact files and expire old snapshots commit their results through the catalog rather than touching storage directly.
+
+Because the data stays in open formats on storage the team controls, switching or adding a catalog does not require copying data. Tables can be registered in a new catalog by pointing it at the existing metadata files.
+
+## Data Lake Catalog Tools and Platforms
+
+The catalog market has consolidated around the Iceberg REST specification, and most tools now either implement it or integrate with catalogs that do. These are the options data teams evaluate most often.
+
+| Tool | Type | License | Best fit |
+| --- | --- | --- | --- |
+| [Apache Polaris](https://polaris.apache.org/blog/2026/02/19/apache-polaris-graduates-to-top-level-project/) | Iceberg REST catalog | Open source (Apache) | Vendor-neutral Iceberg catalog with built-in access control |
+| Lakekeeper | Iceberg REST catalog | Open source (Apache 2.0) | Lightweight, self-hosted Iceberg catalog |
+| Project Nessie | Version-controlled catalog | Open source (Apache 2.0) | Git-like branching across tables |
+| Apache Gravitino | Federated metadata catalog | Open source (Apache) | One layer over many catalogs and sources |
+| [Unity Catalog](https://github.com/unitycatalog/unitycatalog) | Unified technical and governance catalog | Open source (LF AI & Data) and managed in Databricks | Databricks users and multimodal data and AI assets |
+| AWS Glue Data Catalog | Cloud-managed catalog | Commercial | Teams standardized on AWS |
+| Google BigLake metastore | Cloud-managed catalog | Commercial | Teams standardized on Google Cloud |
+| Snowflake Horizon Catalog | Managed catalog built on Polaris | Commercial | Snowflake users sharing Iceberg tables with other engines |
+| Apache Hive Metastore | Legacy metastore | Open source (Apache) | Existing Hadoop and Hive deployments |
+| DataHub, OpenMetadata | Business and discovery catalog | Open source | Search, lineage, and ownership across the stack |
+| Atlan, Collibra, Alation | Business and governance catalog | Commercial | Enterprise governance programs |
+
+Apache Polaris [graduated](https://news.apache.org/foundation/entry/the-apache-software-foundation-graduates-two-open-source-projects-from-incubator) from the Apache Incubator to a top-level project in February 2026, which made it a common default for teams that want an open, community-governed Iceberg catalog. Unity Catalog's open-source server is hosted by the LF AI & Data Foundation and implements the Iceberg REST API alongside its own.
+
+Ingestion tools need to work with whichever catalog a team picks. [OLake Go](https://olake.io/docs/understanding/compatibility-catalogs/), for example, replicates databases into Apache Iceberg and commits each sync to AWS Glue, Hive Metastore, JDBC, or any Iceberg REST catalog, including Polaris, Lakekeeper, Nessie, Unity Catalog, BigLake, Snowflake Horizon, and Amazon S3 Tables.
+
+## Open-Source vs Commercial Data Catalogs
+
+The choice between open-source and commercial catalogs usually comes down to control, effort, and how much governance tooling a team needs out of the box.
+
+| Factor | Open-source catalogs | Commercial catalogs |
+| --- | --- | --- |
+| Cost | No license fee; pay for hosting and staff time | Subscription or usage-based pricing |
+| Lock-in | Low; open APIs and self-hosting | Varies; some tie features to one platform |
+| Operations | Team runs upgrades, scaling, and backups | Vendor manages the service |
+| Governance features | Core access control; extras vary by project | Workflows, stewardship, and policy tooling built in |
+| Engine support | Broad through the Iceberg REST spec | Strong inside the vendor's platform, varies outside it |
+| Support | Community, plus optional vendor support | Contracted support and SLAs |
+
+Many teams combine the two. A common pattern is an open Iceberg REST catalog such as Polaris or Lakekeeper as the technical layer, with a business catalog, open source or commercial, on top for discovery and governance workflows. That keeps table metadata portable while still giving analysts and stewards the interface they need.
+
+## Security and Access Control
+
+Because every engine goes through the catalog to find tables, the catalog is the most effective place to enforce who can see what. Modern catalogs support several layers of control:
+
+- **Role-based access control (RBAC).** Permissions such as read, write, and manage are granted to roles at the catalog, namespace, or table level, and users inherit them through role membership.
+- **Attribute-based access control (ABAC).** Policies use tags and attributes, for example "mask any column tagged `pii` unless the user is in the compliance group," so new tables are covered automatically.
+- **Row filters and column masking.** Sensitive rows or columns are hidden or redacted at query time without creating separate copies of the data.
+- **Credential vending.** The catalog issues short-lived, table-scoped storage credentials after an authorization check, so engines never hold long-lived keys to the whole bucket.
+- **Authentication and audit.** Integration with identity providers through OAuth2 or OpenID Connect, plus logs of every load, commit, and permission change.
+
+One caveat is worth keeping in mind. Catalog permissions only protect data when every reader goes through the catalog. If users also have direct access to the storage bucket, they can bypass catalog rules entirely, so storage access should be locked down to the catalog and approved services.
+
+## Common Data Lake Catalog Challenges
+
+**Catalog sprawl.** Large organizations often end up with Glue for one team, Hive Metastore for another, and Unity Catalog for a third. Each holds part of the picture, and no single view shows every table. Federation layers and REST-compatible catalogs help, but consolidation still takes planning.
+
+**Uneven engine support.** Not every engine supports every catalog or every feature of the REST spec, such as credential vending or multi-table transactions. Testing each engine against the chosen catalog before committing avoids surprises.
+
+**Stale or missing business metadata.** Technical metadata updates itself on every commit, but descriptions, owners, and tags depend on people. Without ownership rules and automation, business catalogs drift out of date and users stop trusting them.
+
+**Metadata growth.** Frequent small commits, common with streaming and CDC pipelines, create many snapshots and manifest files. Without regular compaction and snapshot expiration, planning queries slows down and storage costs rise.
+
+**Migration risk.** Moving tables from one catalog to another means re-registering metadata, updating every engine's configuration, and recreating permissions, all without breaking running jobs.
+
+**Security gaps.** Policies defined in a business catalog do not always reach the technical catalog that engines actually use, leaving access rules enforced in one place but not the other.
+
+## Conclusion
+
+A data lake catalog turns files on object storage into tables that people and engines can find, trust, and query safely. The technical catalog provides atomic commits, schema evolution, and a single source of truth for every engine, while the business catalog adds the ownership, documentation, and lineage that governance depends on.
+
+The Iceberg REST specification has made the technical layer far more portable than it was in the Hive Metastore era. Teams can now pick an open catalog such as Apache Polaris or Lakekeeper, or a managed one such as AWS Glue or Unity Catalog, and still let Spark, Trino, Flink, Snowflake, and DuckDB read the same tables.
+
+The tools that write and maintain those tables need the same flexibility. [OLake](/docs/) replicates operational databases into Apache Iceberg through CDC with OLake Go, committing to the catalog of a team's choice, and keeps tables healthy with OLake Fusion through compaction and snapshot expiration. The project is open source on [GitHub](https://github.com/datazip-inc/olake).
+
+<BlogCTA />
