@@ -58,7 +58,9 @@ const config = {
   customFields: {
     latestOlakeVersion: latestOlakeRelease.version,
     latestOlakeReleaseLabel: latestOlakeRelease.label,
-    latestOlakeReleasePath: latestOlakeRelease.docPath
+    latestOlakeReleasePath: latestOlakeRelease.docPath,
+    askOlakeApiUrl: process.env.ASK_OLAKE_API_URL || '',
+    askOlakeCaptchaSiteKey: process.env.ASK_OLAKE_CAPTCHA_SITE_KEY || ''
   },
 
   // Set the production url of your site here
@@ -505,6 +507,11 @@ const config = {
         redirects: [
           // /ai-lake was a client-side redirect page to /contact/; now a real redirect (not in the sitemap)
           { to: '/contact', from: '/ai-lake' },
+          // OLake was not selected for GSoC 2026; the GSoC pages were removed
+          { to: '/community', from: '/community/gsoc' },
+          { to: '/community/contributor-program', from: '/community/ideas' },
+          { to: '/community/contributor-program', from: '/community/proposal-guidelines' },
+          { to: '/community/contributor-program', from: '/community/proposal-template' },
           // wal2json is not supported and its page was removed; the page still got search traffic for "wal2json",
           // and the logical replication runbook covers output plugins. scripts/runbooks/check.mjs fails while the
           // target is unlisted, so this redirect only ships together with that runbook.
@@ -877,6 +884,7 @@ const config = {
           {
             to: '/docs/fusion/install/kubernetes-compaction',
             from: [
+              '/docs/fusion/install/kubernetes-configuration',
               '/docs/install/kubernetes-compaction',
               '/docs/install/kubernetes-optimisation',
               '/docs/install/kubernetes-optimization'

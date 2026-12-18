@@ -60,7 +60,14 @@ const docSidebar = {
         { type: 'doc', id: 'core/configs/streams-legacy', label: 'Streams v1 (Legacy)' },
       ],
     },
-    { type: 'doc', id: 'install/kubernetes', label: 'Kubernetes/Helm' },
+    {
+      type: 'category',
+      label: 'Kubernetes/Helm',
+      items: [
+        { type: 'doc', id: 'install/kubernetes-olake-go-only', label: 'OLake Go Only' },
+        { type: 'doc', id: 'install/kubernetes', label: 'OLake Go + Fusion' },
+      ],
+    },
     {
       type: 'category',
       label: 'GitOps',
@@ -369,7 +376,14 @@ const fusionDocSidebar = {
         { type: 'doc', id: 'fusion/install/olake-ui/offline-environments-generic', label: 'Offline Environments (Generic)' },
       ],
     },
-    { type: 'doc', id: 'fusion/install/kubernetes-compaction', label: 'Kubernetes/Helm' },
+    {
+      type: 'category',
+      label: 'Kubernetes/Helm',
+      items: [
+        { type: 'doc', id: 'fusion/install/kubernetes-fusion-only', label: 'Fusion Only' },
+        { type: 'doc', id: 'fusion/install/kubernetes-compaction', label: 'Fusion + OLake Go' },
+      ],
+    },
 
     // MAINTENANCE
     sectionHeader("MAINTENANCE"),
@@ -438,7 +452,9 @@ const runbooksSidebar = {
       collapsed: false,
       items: [
         { type: 'doc', id: 'runbooks/postgres/replication-slot-filling-disk', label: 'Replication slot filling the disk' },
-        { type: 'doc', id: 'runbooks/postgres/enable-logical-replication', label: 'Enable logical replication' }
+        { type: 'doc', id: 'runbooks/postgres/enable-logical-replication', label: 'Enable logical replication' },
+        { type: 'doc', id: 'runbooks/postgres/replica-identity-toast-columns', label: 'REPLICA IDENTITY and TOAST columns' },
+        { type: 'doc', id: 'runbooks/postgres/replication-slot-errors', label: 'Replication slot errors' }
       ]
     },
     {
@@ -459,7 +475,8 @@ const runbooksSidebar = {
       collapsed: false,
       items: [
         { type: 'doc', id: 'runbooks/debezium/connector-running-captures-nothing', label: 'Running but captures nothing' },
-        { type: 'doc', id: 'runbooks/debezium/schema-history-topic-missing', label: 'Schema history topic missing' }
+        { type: 'doc', id: 'runbooks/debezium/schema-history-topic-missing', label: 'Schema history topic missing' },
+        { type: 'doc', id: 'runbooks/debezium/add-table-incremental-snapshot', label: 'Add a table to a running connector' }
       ]
     },
     {
@@ -468,8 +485,28 @@ const runbooksSidebar = {
       collapsed: false,
       items: [
         { type: 'doc', id: 'runbooks/kafka-connect/connector-class-not-found', label: 'Connector class not found' },
-        { type: 'doc', id: 'runbooks/kafka-connect/task-failed-will-not-recover', label: 'Task failed, will not recover' }
+        { type: 'doc', id: 'runbooks/kafka-connect/task-failed-will-not-recover', label: 'Task failed, will not recover' },
+        { type: 'doc', id: 'runbooks/kafka-connect/s3-sink-no-files-small-files', label: 'S3 sink: no files or small files' },
+        { type: 'doc', id: 'runbooks/kafka-connect/converter-errors-schemas-enable-magic-byte', label: 'Converter errors' }
       ]
+    },
+    {
+      type: 'category',
+      label: 'Flink',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/flink/flink-cdc-version-conflicts', label: 'Flink CDC version conflicts' }]
+    },
+    {
+      type: 'category',
+      label: 'Airbyte',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/airbyte/docker-compose-to-abctl', label: 'Docker Compose to abctl' }]
+    },
+    {
+      type: 'category',
+      label: 'AWS DMS',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/aws-dms/cdc-limitations-latency', label: 'CDC limitations and latency' }]
     },
     {
       type: 'category',
@@ -478,8 +515,11 @@ const runbooksSidebar = {
       link: { type: 'doc', id: 'runbooks/iceberg/index' },
       items: [
         { type: 'doc', id: 'runbooks/iceberg/schema-evolution-errors', label: 'Schema evolution errors' },
+        { type: 'doc', id: 'runbooks/iceberg/partition-evolution-errors', label: 'Partition evolution errors' },
         { type: 'doc', id: 'runbooks/iceberg/compaction-rewrite-data-files-rewrites-nothing', label: 'Compaction rewrites nothing' },
-        { type: 'doc', id: 'runbooks/iceberg/spark-cannot-find-iceberg', label: 'Spark cannot find Iceberg' }
+        { type: 'doc', id: 'runbooks/iceberg/expire-snapshots-remove-orphan-files', label: 'Storage not reclaimed' },
+        { type: 'doc', id: 'runbooks/iceberg/spark-cannot-find-iceberg', label: 'Spark cannot find Iceberg' },
+        { type: 'doc', id: 'runbooks/iceberg/deletion-vectors-delete-files-by-engine', label: 'Delete files by engine' }
       ]
     }
   ]

@@ -1,0 +1,231 @@
+---
+slug: iceberg-time-travel
+title: "Apache Iceberg Time Travel: How It Works & Examples"
+description: "Learn how Apache Iceberg Time Travel works, how to query historical data snapshots, use SQL examples, manage snapshots, and restore previous table versions."
+date: 2026-12-07
+authors: [anshika]
+tags: [iceberg, snapshots, metadata, iceberg-maintenance, data-engineering]
+image: /img/blog/cover/iceberg-time-travel-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Apache Iceberg Time Travel: How It Works & Examples cover](/img/blog/cover/iceberg-time-travel-cover.webp)
+
+A bad deploy overwrites a column, a backfill doubles a day of revenue, or an auditor asks what a report showed last quarter. In a traditional data lake, answering any of these means digging through backups, if backups exist at all. Apache Iceberg turns these questions into a single SQL clause, because every change to an Iceberg table creates a new version that stays queryable.
+
+This guide explains how Iceberg time travel works, how snapshots and metadata make it possible, how to query historical data and named versions with SQL, and how to roll a table back to an earlier state.
+
+## What Is Time Travel in Apache Iceberg?
+
+Time travel in Apache Iceberg is the ability to query a table as it existed at an earlier point, either at a specific timestamp or at a specific snapshot ID. Every write to an Iceberg table, whether an append, an overwrite, a delete, or a MERGE, produces a new immutable snapshot, and earlier snapshots remain readable until they are explicitly expired.
+
+Because snapshots are part of the table format itself, time travel works the same way in every engine that implements the Iceberg spec, including Apache Spark, Trino, Flink, Dremio, and others. No separate backup system or change log is involved.
+
+Time travel is useful for:
+
+- **Debugging and auditing:** see exactly what a table contained when a dashboard or report was generated.
+- **Reproducible analytics and ML:** pin a model's training data to a fixed snapshot so the same experiment can be rerun months later.
+- **Recovering from mistakes:** compare the current state with an earlier one, then roll back a bad write.
+- **Comparing versions:** diff two snapshots to see which rows changed between pipeline runs.
+- **Compliance:** keep named, long-lived versions of tables for regulatory reporting periods.
+
+## How Apache Iceberg Time Travel Works
+
+Iceberg never modifies files in place. A write adds new data files (and delete files, for row-level changes), then commits a new snapshot that lists every file belonging to the table at that moment. The previous snapshot still points to the files it listed, so it still describes a complete, consistent version of the table.
+
+![A time travel query by timestamp reads the latest snapshot committed before the requested time, while a plain query reads the current snapshot](/img/blog/2026/7/iceberg-time-travel-snapshot-timeline.webp)
+
+A time travel query follows three steps:
+
+1. **Resolve the version.** For `VERSION AS OF`, the engine looks up the given snapshot ID, branch, or tag. For `TIMESTAMP AS OF`, it walks the table's snapshot log and picks the most recent snapshot committed at or before that time.
+2. **Load that snapshot's metadata.** The engine reads the snapshot's manifest list and manifests, which describe exactly which data and delete files made up the table then.
+3. **Scan those files.** The query runs against the historical file set, with partition pruning and column statistics applied just as for a current read.
+
+Because the work is only a change of starting point in the metadata, a historical query costs about the same as a current one. Nothing is copied or rebuilt, and readers of the current table are unaffected.
+
+## Understanding Snapshots in Apache Iceberg
+
+A snapshot is the complete state of an Iceberg table at a single point in time. It does not store data itself; it stores a reference to a manifest list, which in turn lists every data file and delete file that belongs to the table in that version.
+
+Every snapshot records:
+
+| Field | What it holds |
+| --- | --- |
+| `snapshot_id` | A unique 64-bit ID used for `VERSION AS OF` queries |
+| `parent_id` | The snapshot it was created from, which forms the table's lineage |
+| `committed_at` | When the commit happened, used for `TIMESTAMP AS OF` queries |
+| `operation` | The kind of change: append, overwrite, delete, or replace |
+| `manifest_list` | Path to the file listing all manifests for this snapshot |
+| `summary` | Counts such as added files, added records, and deleted records |
+
+The `operation` values describe what each commit did. An **append** only adds data files, which is the common case for ingestion. An **overwrite** adds and removes files in the same commit, as with MERGE INTO or a partition overwrite. A **delete** only removes rows or files, and a **replace** rewrites files without changing the logical data, which is what compaction produces.
+
+Snapshots accumulate with every write, so a table that commits every minute creates more than 1,400 snapshots a day. Each one keeps its files alive in storage, which is why snapshot retention, covered later, decides how far back time travel can reach.
+
+## Apache Iceberg Time Travel Architecture
+
+Time travel is a by-product of Iceberg's layered metadata. Each layer is immutable, and each commit adds new metadata on top while older layers keep describing older versions of the table.
+
+![Iceberg metadata layers behind time travel: two snapshots share a manifest and its data files, so an older version costs only new metadata](/img/blog/2026/7/iceberg-time-travel-metadata-layers.webp)
+
+- **Catalog:** holds a single pointer to the table's current metadata file. A commit atomically swaps this pointer, so readers always see either the old version or the new one.
+- **Metadata file:** records the schema history, partition specs, table properties, the full list of valid snapshots, and named references (branches and tags). This list is what a time travel query searches.
+- **Manifest list:** one per snapshot. It lists the manifests that make up that version, along with partition summaries that help planners skip irrelevant manifests.
+- **Manifests:** list data and delete files with their partition values and column statistics. Unchanged manifests are reused across snapshots instead of being rewritten.
+- **Data files:** the Parquet, ORC, or Avro files themselves, shared by every snapshot that references them.
+
+This sharing is what keeps time travel cheap. Appending a small batch to a large table creates one new data file, one new manifest, and one new manifest list, while every existing file is reused. Old snapshots only take extra storage for the files that later commits replaced or deleted.
+
+Schemas are versioned as well. A query by timestamp or snapshot ID reads the data with the schema that was active for that snapshot, so columns added later do not appear in historical results.
+
+## How to Query Historical Data in Iceberg
+
+Iceberg supports two ways to point a query at the past: by timestamp and by snapshot ID. The examples below use Spark SQL on a table named `lake.sales.orders`.
+
+**Query by timestamp.** The engine reads the snapshot that was current at that moment:
+
+```sql
+SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-02 18:00:00';
+
+-- the same moment as a Unix timestamp in seconds (UTC)
+SELECT * FROM lake.sales.orders TIMESTAMP AS OF 1796234400;
+```
+
+**Query by snapshot ID.** This is the most precise option, since it always returns exactly the same data:
+
+```sql
+SELECT * FROM lake.sales.orders VERSION AS OF 10963874102873;
+```
+
+Spark also accepts the `FOR SYSTEM_TIME AS OF` and `FOR SYSTEM_VERSION AS OF` forms, which mean the same thing.
+
+**Find snapshot IDs and times first.** The `history` and `snapshots` metadata tables list every version available for time travel:
+
+```sql
+SELECT made_current_at, snapshot_id, parent_id, is_current_ancestor
+FROM lake.sales.orders.history
+ORDER BY made_current_at DESC;
+
+SELECT committed_at, snapshot_id, operation,
+       summary['added-records'] AS added_records
+FROM lake.sales.orders.snapshots
+ORDER BY committed_at DESC;
+```
+
+**Compare two versions.** Time travel queries are regular queries, so they can be joined or diffed. This finds orders whose status changed between two snapshots:
+
+```sql
+SELECT cur.order_id, old.status AS old_status, cur.status AS new_status
+FROM lake.sales.orders VERSION AS OF 10963874102873 AS old
+JOIN lake.sales.orders AS cur
+  ON cur.order_id = old.order_id
+WHERE cur.status <> old.status;
+```
+
+**Read history from a DataFrame.** In PySpark or Scala, use read options. Note that `as-of-timestamp` takes milliseconds:
+
+```python
+df = (spark.read
+      .option("snapshot-id", 10963874102873)
+      .format("iceberg")
+      .load("lake.sales.orders"))
+
+df_then = (spark.read
+           .option("as-of-timestamp", "1796234400000")
+           .format("iceberg")
+           .load("lake.sales.orders"))
+```
+
+Other engines use similar syntax. Trino, for example, uses `FOR VERSION AS OF` and `FOR TIMESTAMP AS OF`.
+
+## How to Access Previous Table Versions
+
+Snapshot IDs and timestamps work well for ad hoc queries, but they are hard to remember and they disappear when snapshots expire. Iceberg adds named references, called tags and branches, for versions that need a stable name or a longer life.
+
+**Tags** are named, read-only pointers to a single snapshot. They suit audit points, month-end closes, and ML training sets:
+
+```sql
+-- tag the current snapshot and keep it for a year
+ALTER TABLE lake.sales.orders CREATE TAG `q4-close` RETAIN 365 DAYS;
+
+-- tag a specific older snapshot
+ALTER TABLE lake.sales.orders CREATE TAG `pre-backfill`
+AS OF VERSION 10963874102873;
+
+-- query a tag
+SELECT * FROM lake.sales.orders VERSION AS OF 'q4-close';
+```
+
+**Branches** are named, writable lines of snapshots. They allow changes to be written and validated in isolation before they reach the main table, a pattern often called write-audit-publish:
+
+```sql
+ALTER TABLE lake.sales.orders CREATE BRANCH `audit`;
+
+SELECT COUNT(*) FROM lake.sales.orders VERSION AS OF 'audit';
+
+-- branch and tag identifiers can also be written as table suffixes
+SELECT * FROM lake.sales.orders.`branch_audit`;
+```
+
+After validation, the branch's changes can be published to `main` with the `fast_forward` procedure.
+
+**List all named references** through the `refs` metadata table:
+
+```sql
+SELECT name, type, snapshot_id, max_reference_age_in_ms
+FROM lake.sales.orders.refs;
+```
+
+Named references interact with schemas in a specific way. Queries by snapshot ID, timestamp, or tag use the schema that the referenced snapshot had, while queries against a branch use the table's current schema.
+
+The most important rule for long-term access is retention. Time travel can reach only snapshots that still exist. The `expire_snapshots` procedure removes snapshots older than five days by default, keeping at least one, while snapshots referenced by a tag or branch are protected from expiration. Any version that must stay reachable for months should therefore be tagged.
+
+## How to Roll Back an Iceberg Table to a Previous Snapshot
+
+Querying the past is read-only. To actually restore a table, Iceberg provides procedures that change which snapshot is current. A rollback is a metadata operation: it moves the table's current pointer, rewrites no data, and completes in seconds regardless of table size.
+
+![Rollback moves the current pointer back to an earlier snapshot, and the rolled-back snapshot stays in history until it expires](/img/blog/2026/7/iceberg-time-travel-rollback.webp)
+
+**Step 1: Find the last good snapshot.** Use the `history` table to see the sequence of changes and pick the snapshot before the bad write:
+
+```sql
+SELECT made_current_at, snapshot_id, is_current_ancestor
+FROM lake.sales.orders.history
+ORDER BY made_current_at DESC
+LIMIT 10;
+```
+
+**Step 2: Verify it.** Query the candidate snapshot with `VERSION AS OF` and check row counts or key metrics before changing anything.
+
+**Step 3: Roll back.** Spark provides several procedures, depending on how the target is identified:
+
+```sql
+-- roll back to a specific snapshot ID
+CALL lake.system.rollback_to_snapshot('sales.orders', 10963874102873);
+
+-- roll back to the snapshot that was current at a point in time
+CALL lake.system.rollback_to_timestamp('sales.orders', TIMESTAMP '2026-12-02 18:00:00');
+
+-- make any snapshot or named reference current
+CALL lake.system.set_current_snapshot(table => 'sales.orders', ref => 'pre-backfill');
+```
+
+The procedures differ in one important way. `rollback_to_snapshot` and `rollback_to_timestamp` move back along the current table's own history, while `set_current_snapshot` can point the table at any snapshot or named reference, even one that is not an ancestor of the current state. Each returns the previous and current snapshot IDs, which is worth logging for an audit trail.
+
+**Step 4: Reapply good changes if needed.** If valid appends landed after the bad write, `cherrypick_snapshot` can reapply a specific append snapshot on top of the restored state without rewriting it.
+
+A few practical points apply to every rollback:
+
+- Pause writers before rolling back, or their next commit may build on the state that was just abandoned.
+- Rolled-back snapshots are not deleted. They stay in history, and can be restored with `set_current_snapshot`, until snapshot expiration removes them.
+- Expiration is permanent. Once `expire_snapshots` removes a snapshot and its unique files, that version is gone, so tag important versions before running cleanup.
+
+## Conclusion
+
+Apache Iceberg time travel works because every commit creates an immutable snapshot and every snapshot keeps pointing to the exact files it described. Querying the past is a matter of starting from an older snapshot, so `TIMESTAMP AS OF` and `VERSION AS OF` queries cost about the same as current ones, and rolling back is a metadata change that finishes in seconds.
+
+In practice, a few habits make time travel dependable. Use the `history` and `snapshots` metadata tables to find versions, tag the snapshots that must outlive normal retention, use branches to validate changes before they reach `main`, and set snapshot expiration deliberately, since it decides how far back time travel can reach. With those in place, debugging, audits, reproducible analysis, and recovery from bad writes all become routine SQL operations.
+
+<BlogCTA />

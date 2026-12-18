@@ -1,0 +1,192 @@
+---
+slug: batch-processing
+title: "Batch Processing: How It Works, Architecture & Examples"
+description: "Learn how batch processing works, its architecture, types, advantages, tools, and use cases for handling large-scale data workloads efficiently."
+date: 2026-12-14
+authors: [anshika]
+tags: [data-engineering, spark, data-pipeline-tools, iceberg, cdc, olake]
+image: /img/blog/cover/batch-processing-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Batch Processing: How It Works, Architecture & Examples cover](/img/blog/cover/batch-processing-cover.webp)
+
+Streaming gets most of the attention in data engineering, but batch processing still does most of the work. Nightly revenue reports, monthly billing runs, machine learning training sets, and the daily refresh of a data warehouse all run as batch jobs, because processing large volumes of data on a schedule is simpler, cheaper, and easier to get right than handling every record the moment it arrives.
+
+This guide explains what batch processing is, how it works, the architecture behind it, the main types, how pipelines are built and orchestrated, the frameworks teams use today, how batch scales across distributed and cloud environments, and how to handle failures so jobs can recover without corrupting data.
+
+## What Is Batch Processing?
+
+Batch processing is a way of handling data by collecting it over a period of time and processing it all together in a single run, called a batch. Instead of reacting to each record as it arrives, a batch job waits for a trigger, usually a schedule or the arrival of a file, then reads a bounded set of data, transforms it, and writes the results.
+
+The key word is bounded. A batch job knows exactly what data it is working on, such as "all orders from yesterday" or "this month's invoices," and it finishes when that data has been processed. That makes batch jobs easier to test, rerun, and reason about than continuous streams.
+
+The tradeoff is latency. Results are only as fresh as the last completed run, which might be minutes, hours, or a day old.
+
+|  | Batch processing | Stream processing |
+| --- | --- | --- |
+| Data scope | Bounded set per run | Unbounded, continuous flow |
+| Latency | Minutes to hours | Milliseconds to seconds |
+| Typical trigger | Schedule or file arrival | Every new event |
+| Complexity | Lower; easy to rerun | Higher; state, ordering, late data |
+| Common uses | Reports, billing, ML training, warehouse loads | Fraud detection, alerts, live dashboards |
+
+Many platforms combine both: streams for the few use cases that need immediate answers, and batch for everything that can wait.
+
+## How Batch Processing Works
+
+Every batch job, from a ten-line shell script to a thousand-node Spark job, follows the same basic cycle:
+
+1. **Collect.** Data accumulates in a source system: transactions in a database, files landing in object storage, or events written to a log.
+2. **Trigger.** A scheduler or event starts the job, for example at 2:00 a.m. every day or when a new file appears in a bucket.
+3. **Read.** The job reads the input for its window, such as the previous day's partition or every row changed since the last run.
+4. **Process.** It cleans, joins, aggregates, and enriches the data according to business rules.
+5. **Write.** Results land in a target such as a warehouse table, a lakehouse table, a report, or a file sent to a partner.
+6. **Record.** The job logs its outcome and updates a checkpoint or watermark so the next run knows where to start.
+
+A classic example is payroll. Hours are recorded throughout the pay period, and at the end of the period a job calculates pay, taxes, and deductions for every employee at once. Running it once per cycle is simpler and more reliable than recalculating pay every time someone clocks in.
+
+## Batch Processing Architecture
+
+A typical batch architecture has five stages that data moves through in order, with an orchestrator above them deciding when each one runs.
+
+![Batch processing architecture: sources, ingestion, raw storage, processing, and serving under one orchestrator](/img/blog/2026/14/batch-processing-architecture.webp)
+
+Data only moves left to right, and the orchestrator starts each stage once the one before it has succeeded.
+
+**Sources.** Operational databases, SaaS applications, files, and logs hold the data a job needs.
+
+**Ingestion.** Connectors copy data out of sources on a schedule, as full snapshots, incremental changes, or CDC streams.
+
+**Raw storage.** Data lands unchanged, usually as Parquet files or open table format tables on object storage, often called the bronze layer. Keeping raw data makes it possible to reprocess history when logic changes.
+
+**Processing.** Engines such as Spark, Flink, or Trino, often driven by dbt models, clean, join, and aggregate the raw data into modeled tables.
+
+**Serving.** Final tables in a warehouse or lakehouse feed dashboards, reports, machine learning features, and data exports.
+
+**Orchestration.** A workflow tool schedules each stage, tracks dependencies, retries failures, and alerts the team when a run misses its deadline.
+
+## Types of Batch Processing
+
+Batch jobs differ mainly in how much data they read per run and what starts them.
+
+**Full batch processing.** The job reprocesses the entire dataset every run. It is simple and always produces a complete, consistent result, but cost and runtime grow with the size of the data, so it suits small tables or periodic rebuilds.
+
+**Incremental batch processing.** The job processes only data that is new or changed since the last run, tracked with a timestamp, an increasing ID, or a partition such as the current date. This keeps runs short as data grows, but it needs careful handling of late-arriving records and deletes.
+
+**Micro-batch processing.** Very small batches run every few seconds or minutes. Spark Structured Streaming, for example, processes streaming data as a series of micro-batches. It sits between batch and streaming, offering lower latency while keeping batch semantics.
+
+**Scheduled batch processing.** Jobs run at fixed times, such as hourly or nightly, which is the most common pattern for reporting and warehouse loads.
+
+**Event-triggered batch processing.** Jobs start when something happens, such as a file arriving in S3 or an upstream job finishing, which avoids running on a timer when no new data exists.
+
+## Batch Processing Workflows and Pipelines
+
+Real batch workloads are rarely a single job. They are pipelines of dependent tasks: extract data from several sources, clean each one, join them, build aggregate tables, then refresh dashboards or export files. Each step starts only after the steps it depends on succeed.
+
+These dependencies are usually modeled as a **directed acyclic graph (DAG)**, where each node is a task and each edge says "run this after that." The DAG lets independent tasks run in parallel while keeping the overall order correct, and it shows exactly which downstream steps are affected when something fails.
+
+Two pipeline patterns dominate. **ETL** (extract, transform, load) transforms data before loading it into the target, which was common when warehouse compute was expensive. **ELT** (extract, load, transform) loads raw data first and transforms it inside the warehouse or lakehouse, usually with SQL tools like dbt. ELT is now the default for most cloud data platforms because it keeps raw data available for reprocessing.
+
+Many teams also organize outputs into layers, often called bronze, silver, and gold, so each batch step moves data from raw, to cleaned, to business-ready.
+
+## Data Ingestion and Transformation in Batch Processing
+
+Ingestion is the first and often the most fragile step of a batch pipeline. Data comes from operational databases, SaaS APIs, partner file drops, and application logs, each with its own format and failure modes.
+
+For databases, there are three common ingestion approaches. A **full refresh** copies the whole table every run. An **incremental** sync reads only rows whose cursor column, such as `updated_at`, is newer than the last value seen. **Change data capture (CDC)** reads inserts, updates, and deletes from the database log, which catches deletes that cursor-based syncs miss. [OLake](/docs/) Go, an open-source replication tool, supports all three when loading databases into Apache Iceberg, and splits full loads into chunks that run in parallel and resume where they stopped after a failure.
+
+Once data lands, transformation applies the business logic: removing duplicates, standardizing types and time zones, joining reference data, applying filters, and computing aggregates. Good batch transformations are **deterministic**, so the same input always produces the same output, and **idempotent**, so rerunning a job for the same window overwrites its earlier result instead of appending duplicates. Writing outputs by partition, such as one partition per day, makes both properties much easier to achieve.
+
+## Batch Scheduling and Job Orchestration
+
+Scheduling decides when a job runs. Orchestration decides how a whole pipeline runs: in what order, with which dependencies, how failures are retried, and who gets alerted.
+
+The simplest scheduler is cron, which starts a command at fixed times. It works for a handful of independent jobs, but it has no concept of dependencies, retries, or history, so it breaks down once pipelines grow.
+
+Workflow orchestrators fill that gap. **Apache Airflow** is the most widely used, defining pipelines as Python DAGs with scheduling, retries, backfills, and a UI for monitoring. **Dagster** centers pipelines on the data assets they produce, which makes lineage and freshness checks first-class. **Prefect** focuses on running ordinary Python functions as observable, retryable flows. Cloud services such as AWS Step Functions, Azure Data Factory, and Google Cloud Composer, a managed Airflow, offer orchestration without running the control plane.
+
+Whatever the tool, good orchestration includes dependency-aware scheduling, configurable retries with backoff, timeouts so stuck jobs do not block the pipeline, backfills to reprocess historical windows, and alerts tied to service level agreements, such as "the finance table must be ready by 7:00 a.m."
+
+## Batch Processing Frameworks and Tools
+
+The batch ecosystem has settled into a few layers: engines that run the computation, orchestrators that coordinate jobs, transformation tools that hold business logic, and storage formats that hold the results.
+
+| Category | Tool | Best known for |
+| --- | --- | --- |
+| Processing engine | [Apache Spark](https://spark.apache.org/releases/spark-release-4-2-0.html) | Distributed batch and micro-batch processing in SQL, Python, Scala, and Java |
+| Processing engine | Apache Flink | Unified batch and stream processing |
+| Processing engine | Trino | Fast distributed SQL over lakehouse tables |
+| Processing engine | DuckDB, Polars | Single-node processing of datasets that fit on one large machine |
+| Legacy engine | Hadoop MapReduce | The original distributed batch model, now mostly replaced by Spark |
+| Orchestration | [Apache Airflow](https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html), Dagster, Prefect | Scheduling and running DAGs of tasks |
+| Transformation | dbt | Version-controlled SQL models run as batch jobs |
+| Ingestion | OLake, Airbyte, Fivetran | Loading data from databases and SaaS sources |
+| Storage format | Apache Iceberg, Delta Lake, Apache Hudi | Transactional tables on object storage |
+
+Spark remains the default engine for large batch workloads and is now on its 4.x release line, while Airflow, now on its 3.x line, remains the most common orchestrator. A notable shift in recent years is toward single-node engines like DuckDB and Polars for medium-sized jobs, since a single large machine is often faster and cheaper than a cluster when data fits in memory.
+
+## Distributed Batch Processing
+
+When data no longer fits on one machine, batch jobs split the work across a cluster. The idea, popularized by Google's MapReduce paper and Hadoop, is to divide the input into partitions, process each partition in parallel on a different worker, then combine the results.
+
+In Spark, a driver program plans the job and breaks it into stages and tasks, and executors on worker nodes run those tasks on their share of the data. Simple operations like filtering run independently on each partition. Operations like joins and group-by aggregations require a **shuffle**, where data is redistributed across the network so all records with the same key end up on the same worker. Shuffles are usually the most expensive part of a distributed job.
+
+Distribution also brings fault tolerance. If a worker fails mid-job, the framework reruns only that worker's tasks on another node instead of restarting the whole job.
+
+The main design concerns are partitioning data evenly, minimizing shuffles, and handling **data skew**, where a few keys hold far more records than the rest and leave one worker running long after the others finish.
+
+## Batch Processing in Cloud Environments
+
+Cloud platforms changed batch processing from a capacity planning problem into a cost management one. Instead of running a fixed cluster sized for the nightly peak, teams spin up compute for each job and shut it down when the job finishes.
+
+The main options fall into three groups:
+
+- **Managed clusters.** Amazon EMR, Google Cloud Dataproc, Azure HDInsight, and Databricks run Spark and similar engines without teams managing the underlying servers.
+- **Serverless batch.** AWS Glue, Amazon EMR Serverless, and Dataproc Serverless run Spark jobs without any cluster to provision, billing only for the resources a job uses.
+- **Container batch.** AWS Batch, Azure Batch, Google Cloud Batch, and Kubernetes Jobs run any containerized workload, which suits custom code, simulations, or rendering jobs that are not Spark-based.
+
+Cloud warehouses also run batch work directly, through scheduled queries and tasks in Snowflake, BigQuery, and Redshift.
+
+The shift to object storage matters as much as the compute options. With data stored in open table formats like Apache Iceberg on Amazon S3, Google Cloud Storage, or Azure Blob Storage, the same tables can be processed by Spark in the morning and queried by Trino or Snowflake in the afternoon, without copying data between systems.
+
+## Batch Processing Performance and Scalability
+
+Most slow batch jobs are slow because they read more data than they need or move it around more than necessary. A few practices address the bulk of performance problems:
+
+- **Partition and prune.** Partition tables by the columns most queries filter on, such as date, so jobs skip irrelevant files entirely. Open table formats like Iceberg also keep column statistics that let engines skip files without listing directories.
+- **Use columnar formats.** Parquet and ORC store data by column and compress it well, so jobs read only the columns they use.
+- **Avoid small files.** Thousands of tiny files slow down planning and reads. Regular compaction merges them into larger files. For Iceberg tables, OLake Fusion runs compaction and snapshot expiration as part of table maintenance.
+- **Process incrementally.** Reprocessing only changed partitions keeps runtimes flat as total data grows.
+- **Reduce shuffles and handle skew.** Broadcast small tables in joins, filter early, and salt or split hot keys.
+- **Right-size compute.** Autoscaling clusters and serverless engines match resources to each job, and spot or preemptible instances cut costs for jobs that can tolerate interruptions.
+
+Scalability comes from horizontal scaling: adding workers to process more partitions in parallel. That only works when the data is partitioned well and the job avoids steps that force everything through a single worker.
+
+## Error Handling and Job Recovery
+
+Batch jobs fail for ordinary reasons: a source is unavailable, a file arrives late or malformed, a schema changes upstream, or a worker runs out of memory. The goal is not to prevent every failure but to make recovery safe and quick.
+
+**Retries with backoff.** Transient errors, such as network timeouts, often succeed on a second attempt. Orchestrators retry tasks automatically with increasing delays before marking them failed.
+
+**Idempotent writes.** If a job fails halfway and runs again, it must not create duplicate rows. Overwriting a whole partition, or using `MERGE` on a primary key, makes reruns safe.
+
+**Atomic commits.** Table formats like Apache Iceberg commit each write as a single snapshot, so readers see either the old data or the complete new data, never a half-written result.
+
+**Checkpoints.** Long jobs record progress so a restart resumes from the last completed step instead of starting over. OLake Go, for example, stores sync state and resumes interrupted full loads by rerunning only the unfinished chunks.
+
+**Validation and quarantine.** Data quality checks catch bad input before it reaches downstream tables, and invalid records go to a dead-letter location for review instead of failing the whole run.
+
+**Alerting and backfills.** Failures should notify the owning team with context, and orchestrators should support backfills to rerun any missed window once the issue is fixed.
+
+## Conclusion
+
+Batch processing remains the workhorse of data engineering because it fits how most business questions are asked: what happened yesterday, this week, or this quarter. Its bounded runs make jobs easier to test, rerun, and audit than continuous streams, and modern engines, orchestrators, and cloud services let those jobs scale from gigabytes to petabytes.
+
+The principles that make batch reliable have not changed much: read only what changed, write idempotently, commit atomically, partition well, and make every failure recoverable. What has changed is the foundation underneath. Open table formats on object storage let batch outputs serve many engines at once without copies.
+
+For teams loading operational databases into that foundation, [OLake](/docs/) offers an open-source path: OLake Go replicates databases into Apache Iceberg with full refresh, incremental, and CDC syncs, and OLake Fusion keeps those tables compacted and fast to query. The project is available on [GitHub](https://github.com/datazip-inc/olake).
+
+<BlogCTA />

@@ -1,0 +1,468 @@
+---
+title: "Airbyte Docker Compose is no longer supported: move to abctl"
+description: "Airbyte stopped shipping Docker Compose after 0.63. Move to abctl, and fix the port 8000, missing image, chart upgrade and flag errors of abctl local install."
+sidebar_label: Docker Compose to abctl
+keywords:
+  - airbyte docker compose
+  - run-ab-platform.sh
+  - abctl local install
+  - abctl local install --migrate
+  - Docker Compose deployments are no longer supported
+  - 'unable to create kind cluster: command "docker run --name airbyte-abctl-control-plane'
+  - 'Bind for 0.0.0.0:8000 failed: port is already allocated'
+  - unknown flag --migrate
+  - 'Back-off pulling image "minio/minio:RELEASE.2023-11-20T22-40-07Z"'
+  - 'docker.io/bitnami/kubectl:1.28.9: not found'
+  - 'unable to install airbyte chart: unable to install helm'
+  - 'spec.selector: Invalid value: field is immutable'
+  - 'The order in patch list doesn''t match $setElementOrder list'
+  - 'Found MinIO physical volume. Consider migrating it to local storage'
+  - 'PostgreSQL 13 detected. Consider upgrading to PostgreSQL 17'
+  - 'could not create rest config'
+  - "invalid host - can't use an IP address"
+  - 'docker.io/airbyte/webapp:2.6.0: not found'
+runbook:
+  family: airbyte
+  author: nayan
+  reviewer: gauri
+  reproduced:
+    date: "2026-12-14"
+    versions:
+      - "abctl v0.30.4 (kind node v1.32.2) with the Airbyte Helm chart 2.6.0, and with chart 1.6.9"
+      - "abctl v0.24.0 (kind node v1.29.10) with the Airbyte Helm chart 1.3.1"
+      - "Airbyte 0.63.13 on Docker Compose 5.3.0, the Compose files of the last run-ab-platform.sh"
+      - "ingress-nginx chart 4.15.1; Docker Desktop 4.80.0 (Docker Engine 29.6.1) on Apple silicon"
+    lab: labs/runbooks/airbyte/docker-compose-to-abctl
+    summary: "Airbyte 0.63.13 started from its Compose files and failed with a newer VERSION. abctl then failed on port 8000 while the Compose stack ran; v0.24.0 with chart 1.3.1 hung on two images that Docker Hub no longer has until both were overridden; v0.30.4 on top of that install failed with field is immutable, and an uninstall that kept the data followed by an install brought it to 2.6.0 with the Compose workspace."
+---
+
+import * as R from '@site/src/components/runbooks';
+
+Airbyte stopped shipping Docker Compose files after its 0.63 releases: the platform repository dropped them in August 2024, and `run-ab-platform.sh`, the script that downloaded and started them, was removed in January 2025. On 14 December 2026 the last Compose release, 0.63.13, still started from its own files, and a newer `VERSION` failed because the Compose images of newer releases do not exist. The local install Airbyte supports is abctl, which runs Airbyte in a kind (Kubernetes in Docker) cluster; this page moves a Compose install to it and fixes the errors abctl v0.30.4 and v0.24.0 gave on the way.
+
+<R.Byline />
+
+<R.Disclosure />
+
+**The short answer.** Stop the Compose stack with `docker compose down` (its volumes stay), install abctl, and run `abctl local install`. Then match the line abctl prints:
+
+- **`docker.io/airbyte/webapp:2.6.0: not found` or a 404 for `run-ab-platform.sh`:** Docker Compose ended with 0.63. See [Issue 1](#issue-1-the-compose-files-are-gone-and-a-newer-version-fails).
+- **`exit status 125` with `Bind for 0.0.0.0:8000 failed: port is already allocated`:** the Compose stack still holds port 8000. See [Issue 2](#issue-2-port-8000-is-still-held-by-the-compose-stack).
+- **`unknown flag --migrate`:** abctl no longer moves the Compose database. See [Issue 3](#issue-3-unknown-flag---migrate-moving-the-compose-data).
+- **`Back-off pulling image "minio/minio:...` or `bitnami/kubectl:1.28.9`, then `context deadline exceeded` an hour later:** an older chart uses images Docker Hub no longer has. See [Issue 4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone).
+- **`field is immutable` or `The order in patch list` after a new abctl:** Helm cannot patch the old release into chart V2. See [Issue 5](#issue-5-a-new-abctl-on-an-old-installation-field-is-immutable).
+- **A `--values`, `--host`, Docker or `rest config` error:** see [Issue 6](#issue-6-errors-before-the-install-starts).
+
+<TLDR title='Key takeaways'>
+
+- On Docker Desktop, abctl printed `Port 8000 appears to be available` while the Compose stack held the port, and the cluster then failed to start with `exit status 125`. `docker compose down` is the first step of the move.
+- Airbyte charts before 2.3 pull `minio/minio`, which Docker Hub no longer serves, and the 1.3 charts also pull `bitnami/kubectl:1.28.9`. **abctl v0.24.0** with chart 1.3.1 printed `Back-off pulling image` for an hour, then gave up with `context deadline exceeded`; with both images overridden and the MinIO pod replaced by hand, it finished in 240 seconds.
+- **abctl v0.30.4** on top of that installation failed with `field is immutable` after the bootloader of chart 2.6.0 had already changed the database. `abctl local uninstall` without `--persisted`, then `abctl local install`, kept the data and finished.
+
+</TLDR>
+
+## What you see
+
+The messages the lab got, in the order a move from Docker Compose meets them:
+
+| Message | Printed by | Cause | Issue |
+| --- | --- | --- | --- |
+| `404` for `run-ab-platform.sh` and `docker-compose.yaml` | `curl` of the old install steps | The files were removed upstream | [1](#issue-1-the-compose-files-are-gone-and-a-newer-version-fails) |
+| `Error response from daemon: failed to resolve reference "docker.io/airbyte/webapp:2.6.0": docker.io/airbyte/webapp:2.6.0: not found` | `docker compose up` with `VERSION=2.6.0` | Compose-only images stop at 0.63 | [1](#issue-1-the-compose-files-are-gone-and-a-newer-version-fails) |
+| `unable to create kind cluster: command "docker run --name airbyte-abctl-control-plane ..." failed with error: exit status 125` and `Bind for 0.0.0.0:8000 failed: port is already allocated` | abctl v0.30.4 and v0.24.0 | The Compose stack holds port 8000 | [2](#issue-2-port-8000-is-still-held-by-the-compose-stack) |
+| `unknown flag --migrate` | abctl v0.30.4 | The flag left abctl in v0.27.0 | [3](#issue-3-unknown-flag---migrate-moving-the-compose-data) |
+| `Back-off pulling image "minio/minio:RELEASE.2023-11-20T22-40-07Z"` | abctl v0.24.0, chart 1.3.1 | The image is gone from Docker Hub | [4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone) |
+| `Back-off pulling image "bitnami/kubectl:1.28.9"` | abctl v0.24.0, chart 1.3.1 | The image moved to `bitnamilegacy` | [4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone) |
+| `unable to install airbyte chart: unable to install helm: context deadline exceeded` | abctl v0.24.0, after 63 minutes | Helm's wait for the pods ran out | [4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone) |
+| `unable to install airbyte chart: unable to install helm: context canceled` | abctl v0.24.0 | Ctrl-C during the hung install | [4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone) |
+| `cannot patch "airbyte-abctl-cron" with kind Deployment: ... spec.selector: Invalid value: ...: field is immutable` | abctl v0.30.4 on an installation of v0.24.0 | Chart V2 changed the selectors of the Deployments | [5](#issue-5-a-new-abctl-on-an-old-installation-field-is-immutable) |
+| `cannot patch "airbyte-abctl-workload-api-server" with kind Deployment: The order in patch list: ... doesn't match $setElementOrder list` | abctl v0.30.4 with `--chart-version 1.6.9` after that | A second patch across chart versions | [5](#back-to-chart-16-after-the-failure-the-order-in-patch-list) |
+| `could not create rest config: stat ~/.airbyte/abctl/abctl.kubeconfig: no such file or directory` | `abctl images manifest`, v0.30.4, before any install | No cluster yet | [6](#issue-6-errors-before-the-install-starts) |
+
+:::note[Versions on this page]
+abctl v0.30.4 is the newest abctl release (5 March 2026), and v0.24.0 is from 13 December 2024. Both were downloaded from the abctl GitHub releases and checked against their checksum files. The Compose part ran Airbyte 0.63.13 from the files that the last `run-ab-platform.sh` downloads, with Docker Compose 5.3.0.
+
+Everything ran on one Mac with Apple silicon under Docker Desktop 4.80.0, with 7.75 GB of memory for Docker. abctl installed the `ingress-nginx` chart 4.15.1 each time. Each case ran once.
+:::
+
+## Why it happens
+
+Airbyte runs on Kubernetes. The platform repository dropped its Compose files on 23 August 2024, so tag v0.63.19 is the last that has them, and the last `run-ab-platform.sh` pinned its downloads to v0.63.13. Airbyte's [migration note](https://docs.airbyte.com/platform/deploying-airbyte/migrating-from-docker-compose) says "Docker Compose deployments are no longer supported" (checked Dec 2026).
+
+abctl puts that Kubernetes on one machine:
+
+1. It creates a kind cluster, `airbyte-abctl`, whose only node is the Docker container `airbyte-abctl-control-plane`, and publishes host port 8000 (or `--port`) on it.
+2. It pulls the images of the Airbyte chart on the host and loads them into the node.
+3. It installs two Helm charts: Airbyte (`airbyte/airbyte`, in the namespace `airbyte-abctl`) and the NGINX ingress controller (`nginx/ingress-nginx`). Helm waits until the pods of a chart are ready, for up to 60 minutes in abctl from v0.18.1.
+4. It keeps its state in `~/.airbyte/abctl`: the kubeconfig, and in `data/` the volumes of the Postgres database and of the log and state storage.
+
+What an install gets depends on the abctl version. The rows come from the abctl source at the release tags, and the last one from the run:
+
+| | abctl v0.24.0 (December 2024) | abctl v0.30.4 (March 2026) |
+| --- | --- | --- |
+| Helm repository | `airbytehq.github.io/helm-charts`, chart V1 | `airbytehq.github.io/charts`, chart V2 (from v0.30.0) |
+| Log and state storage of a new install | MinIO | A local volume (from v0.27.0). An install that has a MinIO volume keeps MinIO |
+| Postgres of a new install | 13 | 17 (`airbyte/db:1.7.0-17`). An install with Postgres 13 data keeps 13 |
+| Kubernetes node image | `kindest/node:v1.29.10` | `kindest/node:v1.32.2` |
+| Chart without `--chart-version` on 14 Dec 2026 | The newest in its repository, 1.9.3; `abctl images manifest` listed Airbyte 2.0.1 images and `minio/minio` | 2.6.0 |
+
+An older chart also needs its images to still exist on Docker Hub. On 14 December 2026, two of them did not:
+
+| Image | Used by | Docker Hub |
+| --- | --- | --- |
+| `minio/minio:RELEASE.2023-11-20T22-40-07Z` | MinIO, in every chart before 2.3 | HTTP 401. `airbyte/minio` has the same tag |
+| `bitnami/kubectl:1.28.9` | The pod sweeper of the 1.3 charts | HTTP 404. `bitnamilegacy/kubectl` has the same tag |
+
+## Confirm the diagnosis
+
+Run these on the machine that fails. The outputs of 1 and 2 are from the lab's new installation with abctl v0.30.4 ([Issue 3](#issue-3-unknown-flag---migrate-moving-the-compose-data), Fix 1), and those of 3 and 4 from the runs of Issues 4 and 5.
+
+**1. Which abctl, and what it installed.**
+
+```bash
+abctl version
+abctl local status
+```
+
+```text
+version: v0.30.4
+  INFO    Found helm chart 'airbyte-abctl'
+            Status: deployed
+            Chart Version: 2.6.0
+            App Version: 2.6.0
+```
+
+`Status: failed` or `pending-upgrade` means the last `abctl local install` stopped. The chart version says whether it is V1 (below 2.0) or V2.
+
+**2. Who holds port 8000.**
+
+```bash
+docker ps --filter publish=8000 --format '{{.Names}}  {{.Image}}  {{.Ports}}'
+```
+
+```text
+airbyte-abctl-control-plane  kindest/node:v1.32.2  0.0.0.0:8000->80/tcp, 127.0.0.1:60839->6443/tcp
+```
+
+`airbyte-proxy` in this list is the Compose stack ([Issue 2](#issue-2-port-8000-is-still-held-by-the-compose-stack)).
+
+**3. The pods, and the images they wait for.** abctl writes its kubeconfig to `~/.airbyte/abctl/abctl.kubeconfig`:
+
+```bash
+kubectl --kubeconfig ~/.airbyte/abctl/abctl.kubeconfig -n airbyte-abctl get pods
+kubectl --kubeconfig ~/.airbyte/abctl/abctl.kubeconfig -n airbyte-abctl get events --field-selector type=Warning
+```
+
+A pod in `ImagePullBackOff` names its image in the events: that is [Issue 4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone). The lab's snapshot of the hung install of Issue 4, eight minutes in, had these two lines among the pods:
+
+```text
+airbyte-abctl-pod-sweeper-594d8dffc6-254rm               0/1    ImagePullBackOff   0         2m36s
+airbyte-minio-0                                          0/1    ImagePullBackOff   0         3m33s
+```
+
+**4. What is on disk.** These folders are the data that `abctl local uninstall` keeps and `abctl local uninstall --persisted` deletes:
+
+```bash
+ls ~/.airbyte/abctl/data
+```
+
+```text
+airbyte-minio-pv
+airbyte-volume-db
+```
+
+An installation made by abctl v0.27.0 or later has `airbyte-local-pv` in place of `airbyte-minio-pv`.
+
+## Issue 1: The Compose files are gone, and a newer VERSION fails
+
+The old install steps download `run-ab-platform.sh`, which downloads `docker-compose.yaml` and `.env` and runs `docker compose up`. On 14 December 2026 neither the script nor a Compose file was at the paths those steps use:
+
+```text
+404  airbytehq/airbyte/master/run-ab-platform.sh
+404  airbytehq/airbyte/master/docker-compose.yaml
+404  airbytehq/airbyte-platform/main/docker-compose.yaml
+200  airbytehq/airbyte-platform/v0.63.13/docker-compose.yaml
+200  airbytehq/airbyte-platform/v0.63.19/docker-compose.yaml
+404  airbytehq/airbyte-platform/v0.63.20/docker-compose.yaml
+404  airbytehq/airbyte-platform/v0.64.0/docker-compose.yaml
+404  airbytehq/airbyte-platform/v1.0.0/docker-compose.yaml
+404  airbytehq/airbyte-platform/v2.6.0/docker-compose.yaml
+```
+
+The last version of the script, from 18 September 2024, downloads from the v0.63.13 tag whatever its own `VERSION` line says, and prints a warning:
+
+```text
+49:# Pinning the version this supports at v0.63.13, as docker compose is being deprecated.
+51:base_github_url="https://raw.githubusercontent.com/airbytehq/airbyte-platform/v0.63.13/"
+359:echo -e "* This script, and docker compose support, have both been deprecated."
+```
+
+Those files still started Airbyte 0.63.13 with Docker Compose 5.3.0: the health check answered `{"available":true}` 20 seconds after the containers started, 139 seconds after `docker compose up -d` with the image pulls. Setting `VERSION=2.6.0`, the newest release, in the same files failed at the image pull, and the running stack stayed on 0.63.13:
+
+```text
+Error response from daemon: failed to resolve reference "docker.io/airbyte/webapp:2.6.0": docker.io/airbyte/webapp:2.6.0: not found
+```
+
+Five of the ten Airbyte images in the Compose file have no 2.6.0 tag on Docker Hub: `init`, `webapp`, `temporal`, `connector-builder-server` and `proxy`. The other five, `bootloader`, `db`, `worker`, `server` and `cron`, do, because the Kubernetes chart uses them.
+
+**Fix: move to abctl.** There is no newer Compose release to move to. Keep the Compose stack's data (Issue 2 stops it without deleting its volumes), then install abctl and follow Issues 2 to 5.
+
+## Issue 2: Port 8000 is still held by the Compose stack
+
+The Compose stack publishes port 8000 through its `airbyte-proxy` container, and abctl publishes port 8000 for the ingress of its cluster. With the stack still running, both abctl versions passed their own port check and then failed when kind started the cluster container:
+
+```text
+ SUCCESS  Port 8000 appears to be available
+Creating cluster 'airbyte-abctl' (4s)
+  ERROR   Cluster 'airbyte-abctl' could not be created
+  ERROR   unable to create kind cluster: command "docker run --name airbyte-abctl-control-plane ... --publish=0.0.0.0:8000:80/TCP --publish=127.0.0.1:56436:6443/TCP -e KUBECONFIG=/etc/kubernetes/admin.conf kindest/node:v1.32.2@sha256:..." failed with error: exit status 125: ...
+          docker: Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint airbyte-abctl-control-plane (...): Bind for 0.0.0.0:8000 failed: port is already allocated
+```
+
+The `docker run` command and the container IDs are cut. This is the error Airbyte's troubleshooting page calls "Error Running Docker Command", and the last line names the cause.
+
+abctl's check opens a listener on `localhost:8000`, which succeeded on Docker Desktop for Mac although Docker had published `0.0.0.0:8000`. Where the check does find the port taken, the abctl source returns `port 8000 is already in use` instead; the lab ran only on Docker Desktop.
+
+**Fix: stop the Compose stack, then install.** In the folder of the Compose files:
+
+```bash
+docker compose down        # without -v: the volumes, and the Compose database in them, stay
+abctl local install
+```
+
+`docker compose down` removed the containers and kept the volumes `airbyte_db`, `airbyte_data` and `airbyte_workspace`, and port 8000 was free.
+
+To keep the Compose stack running next to abctl instead, Airbyte documents `abctl local install --port` (checked Dec 2026); the Compose stack also publishes 8001, 8003 and 8006, so pick a port outside those. abctl fixes the port when it creates the cluster and, per its source, ignores a different `--port` on an existing cluster with a warning. The lab did not run `--port`.
+
+**Verify:** `docker ps --filter publish=8000` lists nothing before the install, and `airbyte-abctl-control-plane` after it.
+
+## Issue 3: unknown flag --migrate: moving the Compose data
+
+abctl v0.24.0 still had a flag for this move:
+
+```text
+      --migrate                 Migrate data from a previous Docker Compose
+                                Airbyte installation.
+```
+
+abctl v0.30.4 does not:
+
+```text
+$ abctl local install --migrate
+  ERROR   unknown flag --migrate
+```
+
+The flag is in the abctl source up to v0.26.0 and gone from v0.27.0, released on 24 June 2025. Airbyte's migration note says "Migration from Docker Compose is no longer supported. The `--migrate` flag has been deprecated and removed from `abctl`", and recommends a fresh deployment (checked Dec 2026). Issue [airbyte#69318](https://github.com/airbytehq/airbyte/issues/69318), "[Docs]: --migrate not found", opened in November 2025, was still open on 14 December 2026.
+
+**Fix 1: what Airbyte supports: a fresh install, and the connections created again.** `abctl local install` on a machine without `~/.airbyte/abctl` gave a new installation of chart 2.6.0 in 461 seconds, with local storage and Postgres 17. Recreate the sources, destinations and connections in it; the Compose database stays in the Docker volume `airbyte_db` until you remove it.
+
+Airbyte's note also describes pointing a new installation at an external database that the Compose install used. The lab did not run that.
+
+**Fix 2: what the lab ran and Airbyte no longer supports: `--migrate` from abctl v0.26.0 or older, then an upgrade.** abctl v0.24.0 with `--migrate` copied the Compose volume `airbyte_db` into its own database volume (`Migrating airbyte data`) before it installed chart 1.3.1. After the image fixes of [Issue 4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone) the install finished, and the workspace renamed `compose-lab` in Compose was there with the same ID. It was still there on chart 2.6.0 after [Issue 5](#issue-5-a-new-abctl-on-an-old-installation-field-is-immutable):
+
+```text
+compose-lab  37945cba-bf58-4519-8306-1ae21be2f354
+```
+
+The lab's Compose database held that one workspace and no sources, destinations, connections or sync history, so how those come through was not tested. Run the old abctl on the Compose machine with the Compose stack stopped, because it reads the volume through Docker.
+
+## Issue 4: An older chart hangs on two images that are gone
+
+The lab ran abctl v0.24.0 on 14 December 2026 with `--migrate --chart-version 1.3.1`, the chart it installed when it was current. It created the cluster, pulled the images on the host and migrated the Compose database, and started the chart 4 minutes 26 seconds in. Then it printed the same warnings for an hour:
+
+```text
+  INFO    Starting Helm Chart installation of 'airbyte/airbyte' (version: 1.3.1)
+ WARNING  Back-off pulling image "minio/minio:RELEASE.2023-11-20T22-40-07Z"
+ WARNING  Back-off pulling image "bitnami/kubectl:1.28.9"
+ WARNING  Encountered an issue deploying Airbyte:
+            Pod: airbyte-minio-0.18f120962a9b23e7
+            Reason: Failed
+            Message: Error: ImagePullBackOff
+            Count: 6
+```
+
+At 8 minutes these were the only two pods failing. The events of the two pods gave the reasons:
+
+```text
+Failed to pull image "minio/minio:RELEASE.2023-11-20T22-40-07Z": failed to pull and unpack image "docker.io/minio/minio:RELEASE.2023-11-20T22-40-07Z": failed to resolve reference "docker.io/minio/minio:RELEASE.2023-11-20T22-40-07Z": pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed
+Failed to pull image "bitnami/kubectl:1.28.9": rpc error: code = NotFound desc = failed to pull and unpack image "docker.io/bitnami/kubectl:1.28.9": failed to resolve reference "docker.io/bitnami/kubectl:1.28.9": docker.io/bitnami/kubectl:1.28.9: not found
+```
+
+Left alone, the same install without `--migrate` ended by itself 63 minutes after abctl started, 61 minutes after the chart: the bootloader hook ran first, then Helm's 60 minutes of waiting for the pods ran out.
+
+```text
+  ERROR   Failed to install airbyte/airbyte Helm Chart
+  ERROR   Unable to install Airbyte locally
+  ERROR   unable to install airbyte chart: unable to install helm: context deadline exceeded
+```
+
+Stopped with Ctrl-C instead, as the lab did with the first run after 65 minutes, the last line was `unable to install airbyte chart: unable to install helm: context canceled`. Either way the release stays `failed`, and every other pod was running.
+
+Airbyte's [abctl page](https://docs.airbyte.com/platform/deploying-airbyte/abctl) states the MinIO part for every version before 2.3: "If you deploy or upgrade an Airbyte version earlier than 2.3 without overriding the MinIO image, MinIO fails to pull its image and the deployment stalls" (checked Dec 2026). The lab ran chart 1.3.1 into it. The pod sweeper is not in that note: its image is the `pod-sweeper.image` value of the 1.3 charts, and the 1.6.9 chart has no pod sweeper.
+
+**Fix: override both images, and on an installation that already failed, replace the MinIO pod by hand first.** `airbyte/minio` and `bitnamilegacy/kubectl` carry the same tags:
+
+```yaml
+# values.yaml
+minio:
+  image:
+    repository: airbyte/minio
+pod-sweeper:
+  image:
+    repository: bitnamilegacy/kubectl
+```
+
+On a new machine, pass it to the first install: `abctl local install --chart-version 1.3.1 --values values.yaml`. On the installation that had already failed, the lab first ran that with the MinIO override only. abctl pulled `airbyte/minio` and Helm made revision 2, but after 10 minutes `airbyte-minio-0` was the same pod, still pulling `minio/minio`, and the pod sweeper still pulled `bitnami/kubectl:1.28.9`.
+
+The MinIO StatefulSet of chart 1.3.1 is a Helm hook, created by the first install and not changed by later ones:
+
+```text
+pre-install  minio/minio:RELEASE.2023-11-20T22-40-07Z
+```
+
+Airbyte's steps for an existing installation change its image by hand and delete the stuck pod before abctl runs again (checked Dec 2026). With those and both overrides, abctl v0.24.0 finished in 240 seconds:
+
+```bash
+kubectl --kubeconfig ~/.airbyte/abctl/abctl.kubeconfig -n airbyte-abctl set image statefulset/airbyte-minio \
+  airbyte-minio=airbyte/minio:RELEASE.2023-11-20T22-40-07Z
+kubectl --kubeconfig ~/.airbyte/abctl/abctl.kubeconfig -n airbyte-abctl delete pod airbyte-minio-0
+kubectl --kubeconfig ~/.airbyte/abctl/abctl.kubeconfig -n airbyte-abctl delete pod airbyte-minio-create-bucket --ignore-not-found
+abctl local install --chart-version 1.3.1 --values values.yaml
+```
+
+```text
+ SUCCESS  Installed Helm Chart airbyte/airbyte:
+            Name: airbyte-abctl
+            Namespace: airbyte-abctl
+            Version: 1.3.1
+            AppVersion: 1.3.1
+            Release: 3
+```
+
+**Verify:** every pod `Running`, the images `airbyte/minio:RELEASE.2023-11-20T22-40-07Z` and `bitnamilegacy/kubectl:1.28.9` in `kubectl ... get pods -o yaml`, and `curl -s http://localhost:8000/api/v1/health` answering `{"available":true}`. Or skip the old chart: abctl v0.30.4 with no `--chart-version` installs 2.6.0, whose MinIO image is `airbyte/minio`, and a new install of it uses local storage without MinIO.
+
+## Issue 5: A new abctl on an old installation: field is immutable
+
+Airbyte's chart V2 page tells abctl users without custom values files to "simply upgrade abctl to version 0.30.0 or later and run `abctl local install`" (checked Dec 2026). On the installation of abctl v0.24.0 with chart 1.3.1, abctl v0.30.4 printed two warnings, chose chart 2.6.0 and failed after 5 minutes 43 seconds:
+
+```text
+ WARNING  Found MinIO physical volume. Consider migrating it to local storage (see project docs)
+ WARNING  PostgreSQL 13 detected. Consider upgrading to PostgreSQL 17
+  INFO    Starting Helm Chart installation of 'airbyte/airbyte' (version: 2.6.0)
+  ERROR   Failed to install airbyte/airbyte Helm Chart
+  ERROR   Unable to install Airbyte locally
+  ERROR   unable to install airbyte chart: unable to install helm: cannot patch "airbyte-abctl-cron" with kind Deployment: Deployment.apps "airbyte-abctl-cron" is invalid: spec.selector: Invalid value: v1.LabelSelector{MatchLabels:map[string]string{"airbyte":"cron", "app.kubernetes.io/instance":"airbyte-abctl", "app.kubernetes.io/name":"cron"}, MatchExpressions:[]v1.LabelSelectorRequirement(nil)}: field is immutable && cannot patch "airbyte-abctl-server" with kind Deployment: ...
+```
+
+The same error followed for six Deployments: `cron`, `server`, `temporal`, `worker`, `workload-api-server` and `workload-launcher`. Chart V2 labels their pods differently, and Kubernetes does not let an existing Deployment change its selector, so Helm cannot patch them. Issue [airbyte#65129](https://github.com/airbytehq/airbyte/issues/65129) reports the same message from abctl 0.29.0 to 0.30.1; it was opened in August 2025 and was still open on 14 December 2026.
+
+The failure came after the bootloader of chart 2.6.0, a pre-upgrade hook, had already run against the database, while the 1.3.1 pods kept running:
+
+```text
+INFO	i.a.b.Bootloader(load):106 - Setting Airbyte version to '2.6.0'
+INFO	i.a.c.i.ApplyDefinitionsHelper(apply):106 - Version changes applied: 526
+INFO	i.a.b.Bootloader(load):114 - Finished bootstrapping Airbyte environment.
+```
+
+### Back to chart 1.6 after the failure: The order in patch list
+
+The same Airbyte page says that versions before 1.6.0 must first be upgraded to at least 1.6.0 on chart V1 (checked Dec 2026). Done after the failed upgrade, `abctl local install --chart-version 1.6.9 --values values-minio.yaml` failed too. Its bootloader ran without objecting to the database of 2.6.0 and logged `An error occurred on connector rollout object creation`; then Helm stopped on a different patch:
+
+```text
+  ERROR   unable to install airbyte chart: unable to install helm: cannot patch "airbyte-abctl-workload-api-server-svc" with kind Service: Service "airbyte-abctl-workload-api-server-svc" is invalid: spec.ports[1].name: Duplicate value: "http" && cannot patch "airbyte-abctl-workload-api-server" with kind Deployment: The order in patch list:
+          [map[name:AIRBYTE_EDITION valueFrom:map[configMapKeyRef:map[key:AIRBYTE_EDITION name:airbyte-abctl-airbyte-env]]] ...
+           doesn't match $setElementOrder list:
+```
+
+Airbyte's troubleshooting page lists a message of the same kind, `failed to create patch: The order in patch list`, under "Failed to Create Patch Order in Patch List", after a change of `--low-resource-mode` (checked Dec 2026). The database recorded each bootloader that ran, so it now said 1.6.9:
+
+```text
+2026-12-14T14:20:45.675746463Z_init_db|1.3.1
+2026-12-14T14:29:03.514911638Z_init_db|2.6.0
+2026-12-14T14:38:59.477335845Z_init_db|1.6.9
+airbyte_version|1.6.9
+```
+
+**Fix: uninstall without `--persisted`, then install.** `abctl local uninstall` deletes the cluster and keeps `~/.airbyte/abctl/data`. The next `abctl local install` creates a new cluster and installs chart 2.6.0 as a new release, so Helm patches nothing. Copy `~/.airbyte/abctl/data` somewhere first: it is the database.
+
+This is the state after each step of the run:
+
+| Step | Helm release (revision, status, chart) | Version the database records | Result |
+| --- | --- | --- | --- |
+| abctl v0.24.0, chart 1.3.1, with the image fixes of Issue 4 | 3, `deployed`, 1.3.1 | 1.3.1 | Running |
+| abctl v0.30.4, chart 2.6.0 | 4, `failed`, 2.6.0 | 2.6.0 | `field is immutable`; the 1.3.1 pods kept running |
+| abctl v0.30.4, `--chart-version 1.6.9` | 5, `pending-upgrade`, 1.6.9 | 1.6.9 | `The order in patch list` |
+| `abctl local uninstall`, then `abctl local install` | 1, `deployed`, 2.6.0 | 2.6.0 | Running, with the Compose workspace |
+
+```bash
+abctl local uninstall      # no --persisted: that flag deletes the data
+abctl local install
+```
+
+```text
+ SUCCESS  Uninstallation of cluster 'airbyte-abctl' completed successfully
+ SUCCESS  Installed Helm Chart airbyte/airbyte:
+            Name: airbyte-abctl
+            Namespace: airbyte-abctl
+            Version: 2.6.0
+            AppVersion: 2.6.0
+            Release: 1
+ SUCCESS  Airbyte installation complete.
+```
+
+The install took 441 seconds, with the same two warnings: the installation kept its MinIO volume and Postgres 13 data, on `airbyte/db:2.6.0`. The health check answered `{"available":true}`, the database recorded 2.6.0, and the workspace from Compose was there ([Issue 3](#issue-3-unknown-flag---migrate-moving-the-compose-data)). The lab did not run the migrations the two warnings suggest, to local storage and to Postgres 17.
+
+**Verify:** `abctl local status` shows `Status: deployed` and `Chart Version: 2.6.0`, and `kubectl ... get pods` shows every pod `Running`.
+
+The login email was not set on this installation: `abctl local credentials` printed `Email: [not set]`, which Airbyte's troubleshooting page covers under "Unable To Locate User Email". `abctl local credentials --email <you@example.com>` set it (`SUCCESS  Email updated`).
+
+## Issue 6: Errors before the install starts
+
+These stopped abctl before it created a cluster or changed one:
+
+| Command | What abctl printed |
+| --- | --- |
+| `abctl local install --values ./values-typo.yaml`, both versions | `ERROR   --values: stat ~/.../values-typo.yaml: no such file or directory` |
+| `abctl local install --host 192.168.1.20`, both versions | `ERROR   invalid host - can't use an IP address`, then `By default, abctl will allow access from any hostname or IP, so you might not need the --host flag.` |
+| `abctl local install` with Docker not reachable (`DOCKER_HOST` at a missing socket), both versions | `ERROR   unable to determine docker installation status: error communicating with docker: unable to create client: error communicating with docker: unable to create docker client` |
+| `abctl images manifest`, v0.30.4, before any install | `ERROR   failed to initialize the kubernetes client: error communicating with kubernetes: could not create rest config: stat ~/.airbyte/abctl/abctl.kubeconfig: no such file or directory` |
+
+v0.24.0 refused the IP address before it looked for a cluster, and v0.30.4 after it had found the existing one. Airbyte's troubleshooting page puts `could not create rest config` down to file permissions (checked Dec 2026); in the lab the kubeconfig did not exist yet, and v0.24.0's `images manifest` needed none.
+
+**Fix:** correct the path of the values file; drop `--host`, or give it a domain name; start Docker Desktop or point `DOCKER_HOST` at its socket; run `abctl local install` before the commands that need a cluster.
+
+## Errors the lab did not reproduce
+
+These are on [Airbyte's troubleshooting page](https://docs.airbyte.com/platform/deploying-airbyte/troubleshoot-deploy) or in its issues, and did not occur in the lab. The text is from those sources (checked Dec 2026).
+
+- **`failed to init node with kubeadm`**, when kind cannot start Kubernetes in the node container. Airbyte suggests running the `docker run` command by hand and checking `docker run hello-world`. Issue [airbyte#44914](https://github.com/airbytehq/airbyte/issues/44914), opened in August 2024, was open on 14 December 2026.
+- **`timed out waiting for the condition`**, from Helm when a hook does not finish in time: `unable to install airbyte chart: unable to install helm: failed pre-install: 1 error occurred: * timed out waiting for the condition`. In the lab the hook finished and the wait for the pods ran out, which abctl v0.24.0 reported as `context deadline exceeded` ([Issue 4](#issue-4-an-older-chart-hangs-on-two-images-that-are-gone)).
+- **Install stuck on `nginx/ingress-nginx`**, issue [airbyte#56386](https://github.com/airbytehq/airbyte/issues/56386), opened in March 2025 with abctl v0.24.0, several of its reports from behind HTTP proxies. In the lab `ingress-nginx` 4.15.1 installed in 69 to 81 seconds, three times, with both abctl versions.
+- **`couldn't find key dataplane-client-id in Secret airbyte-abctl/airbyte-auth-secrets`**, issue [airbyte#62468](https://github.com/airbytehq/airbyte/issues/62468) with `--chart-version 1.6.0`, opened in July 2025 and closed in April 2026. The lab's chart 1.6.9 failed on the patch instead.
+- **`Make sure you have disabled secure cookies`**, when Airbyte is served over HTTP on a `--host`. Airbyte's fixes are abctl 0.29 or later, and `--insecure-cookies`.
+
+## Prevent it
+
+- Stop the Compose stack with `docker compose down`, without `-v`, before `abctl local install`, and check port 8000 with `docker ps --filter publish=8000`.
+- Pin abctl and the chart: keep the abctl release and the `--chart-version` you installed in a script, and change them on purpose.
+- Before installing an older chart, list its images with `abctl images manifest --chart-version <version>` and check each one on Docker Hub. On 14 December 2026, `minio/minio` and `bitnami/kubectl:1.28.9` were gone.
+- Copy `~/.airbyte/abctl/data` before a new abctl or a new chart, and never pass `--persisted` to `abctl local uninstall` unless the data can go.
+- After a failed upgrade, do not step back to an older chart: the bootloader of the newer chart has already changed the database.
+- Watch the pods during a long install. An image that cannot be pulled shows in the first minutes, and abctl keeps waiting much longer.
+
+:::note[How OLake Go handles this]
+
+OLake UI's local install is also a Docker Compose file, and it serves on port 8000: its [Docker Compose page](/docs/install/olake-ui/) lists "Port 8000 available on the system" as a requirement. On a machine that runs abctl, the same port conflict applies; the page's [Port Conflicts](/docs/install/olake-ui/#port-conflicts) section changes the host port of the `olake-ui` service, for example `"8000:8000"` to `"8080:8000"`.
+
+**To try it:** OLake UI runs locally from one Docker Compose file, and the [quickstart](/docs/getting-started/quickstart/) starts it on port 8000.
+
+:::
+
+<R.HowWeReproduced />
+
+## References
+
+- Airbyte docs (checked Dec 2026): [abctl](https://docs.airbyte.com/platform/deploying-airbyte/abctl), [Troubleshooting abctl](https://docs.airbyte.com/platform/deploying-airbyte/troubleshoot-deploy), [Migrating from Docker Compose](https://docs.airbyte.com/platform/deploying-airbyte/migrating-from-docker-compose), [Helm chart V2](https://docs.airbyte.com/platform/deploying-airbyte/chart-v2-community), [Upgrading Airbyte](https://docs.airbyte.com/platform/operator-guides/upgrading-airbyte)
+- abctl: [releases](https://github.com/airbytehq/abctl/releases), [source at v0.24.0](https://github.com/airbytehq/abctl/tree/v0.24.0) and [at v0.30.4](https://github.com/airbytehq/abctl/tree/v0.30.4), [MinIO to local storage migration](https://github.com/airbytehq/abctl/blob/v0.30.4/docs/minio-to-local-storage-migration.md)
+- Airbyte repositories: [Compose files at airbyte-platform v0.63.13](https://github.com/airbytehq/airbyte-platform/tree/v0.63.13), [the commit that removed them](https://github.com/airbytehq/airbyte-platform/commit/7f329c9947), [the last run-ab-platform.sh](https://github.com/airbytehq/airbyte/blob/d91d934f81ad3c2fe3844b910f9634a32c00e480/run-ab-platform.sh), [the commit that removed it](https://github.com/airbytehq/airbyte/commit/6af0976bac)
+- Issues: [airbyte#65129](https://github.com/airbytehq/airbyte/issues/65129) (`field is immutable`, open), [airbyte#69318](https://github.com/airbytehq/airbyte/issues/69318) (`--migrate`, open), [airbyte#60918](https://github.com/airbytehq/airbyte/issues/60918) (`$setElementOrder`, opened May 2025, closed April 2026), [airbyte#62468](https://github.com/airbytehq/airbyte/issues/62468), [airbyte#56386](https://github.com/airbytehq/airbyte/issues/56386), [airbyte#44914](https://github.com/airbytehq/airbyte/issues/44914)

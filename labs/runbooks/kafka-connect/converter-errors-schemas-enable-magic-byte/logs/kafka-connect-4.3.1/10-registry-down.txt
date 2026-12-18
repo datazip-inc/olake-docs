@@ -1,0 +1,72 @@
+# ./run.sh registry-down    Kafka Connect 4.3.1 (quay.io/debezium/connect:3.7.1.Final), Avro converter 8.4.1    2026-12-14T10:24:08Z
+
+## Stop the schema registry
+   Container kc-converter-errors-schema-registry-1 Stopping 
+   Container kc-converter-errors-schema-registry-1 Stopped 
+
+## (a) A new sink on orders-avro while the registry is stopped
+  PUT /connectors/avro-down/config: HTTP 201
+  avro-down: connector=RUNNING tasks=[RUNNING]
+  8 s later: connector=RUNNING tasks=[FAILED], 0 lines in /tmp/avro-down.txt
+  avro-down: connector=RUNNING tasks=[FAILED]
+  FAILED 10 s after the connector was created
+  task 0 trace:
+    org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+    Caused by: org.apache.kafka.common.errors.NetworkException: Network connection error while deserializing data for topic orders-avro: schema-registry
+    Caused by: org.apache.kafka.common.errors.SerializationException: java.net.UnknownHostException: schema-registry
+    Caused by: java.net.UnknownHostException: schema-registry
+--- worker log since the last mark
+INFO   ||  Set up the key converter class org.apache.kafka.connect.storage.StringConverter for task avro-down-0 using the connector config   [org.apache.kafka.connect.runtime.Worker]
+INFO   ||  Set up the value converter class io.confluent.connect.avro.AvroConverter for task avro-down-0 using the connector config   [org.apache.kafka.connect.runtime.Worker]
+---
+  /tmp/avro-down.txt: 0 lines
+
+## (b) Another one, with errors.tolerance=all and a dead letter queue
+  PUT /connectors/avro-down-tolerant/config: HTTP 201
+  connector=RUNNING tasks=[RUNNING]
+--- worker log since the last mark
+INFO   ||  Set up the key converter class org.apache.kafka.connect.storage.StringConverter for task avro-down-tolerant-0 using the connector config   [org.apache.kafka.connect.runtime.Worker]
+INFO   ||  Set up the value converter class io.confluent.connect.avro.AvroConverter for task avro-down-tolerant-0 using the connector config   [org.apache.kafka.connect.runtime.Worker]
+---
+  /tmp/avro-down-tolerant.txt: 0 lines
+  consumer group connect-avro-down-tolerant:
+    GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG
+    connect-avro-down-tolerant orders-avro 0 3 3 0
+  end offsets: dlq.orders-avro:0:3 
+  header __connect.errors.topic:orders-avro
+  header __connect.errors.partition:0
+  header __connect.errors.offset:0
+  header __connect.errors.connector.name:avro-down-tolerant
+  header __connect.errors.task.id:0
+  header __connect.errors.stage:VALUE_CONVERTER
+  header __connect.errors.class.name:io.confluent.connect.avro.AvroConverter
+  header __connect.errors.exception.class.name:org.apache.kafka.common.errors.NetworkException
+  header __connect.errors.exception.message:Network connection error while deserializing data for topic orders-avro: schema-registry
+  value  '\x00\x00\x00\x00\x01\x02\x08book\x04'
+--- worker log since the last mark
+ERROR  ||  Error encountered in task avro-down-tolerant-0. Executing stage 'VALUE_CONVERTER' with class 'io.confluent.connect.avro.AvroConverter', where consumed record is {topic='orders-avro', partition=0, offset=0, timestamp=1797243623366, timestampType=CreateTime}.   [org.apache.kafka.connect.runtime.errors.LogReporter]
+ERROR  ||  Error encountered in task avro-down-tolerant-0. Executing stage 'VALUE_CONVERTER' with class 'io.confluent.connect.avro.AvroConverter', where consumed record is {topic='orders-avro', partition=0, offset=1, timestamp=1797243623372, timestampType=CreateTime}.   [org.apache.kafka.connect.runtime.errors.LogReporter]
+---
+
+## Start the schema registry again
+   Container kc-converter-errors-kafka-1 Waiting 
+   Container kc-converter-errors-kafka-1 Healthy 
+   Container kc-converter-errors-schema-registry-1 Starting 
+   Container kc-converter-errors-schema-registry-1 Started 
+
+## (a) Restart the failed task
+  POST /connectors/avro-down/tasks/0/restart: HTTP 204
+  connector=RUNNING tasks=[RUNNING]
+  /tmp/avro-down.txt: 3 lines
+    Struct{id=1,item=book,qty=2}
+    Struct{id=2,item=pen,qty=3}
+    Struct{id=3,item=lamp,qty=4}
+
+## (b) The tolerant sink, 30 s after the registry is back
+  connector=RUNNING tasks=[RUNNING]
+  /tmp/avro-down-tolerant.txt: 0 lines
+  consumer group connect-avro-down-tolerant:
+    GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG
+    connect-avro-down-tolerant orders-avro 0 3 3 0
+  DELETE /connectors/avro-down: HTTP 204
+  DELETE /connectors/avro-down-tolerant: HTTP 204

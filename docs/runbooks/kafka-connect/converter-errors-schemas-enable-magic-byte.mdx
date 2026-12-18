@@ -1,0 +1,532 @@
+---
+title: "Kafka Connect converter errors: schemas.enable, magic byte"
+description: "Why the JSON and Avro converters stop a Kafka Connect task: schemas.enable, Unknown magic byte, Schema Registry 40401 and 40403, and the fix for each."
+sidebar_label: Converter errors
+keywords:
+  - kafka connect converter
+  - 'JsonConverter with schemas.enable requires "schema" and "payload" fields and may not contain additional fields'
+  - 'If you are trying to deserialize plain JSON data, set schemas.enable=false in your converter configuration'
+  - value.converter.schemas.enable
+  - Converting byte[] to Kafka Connect data failed due to serialization error
+  - 'SerializationException: Unknown magic byte!'
+  - Error deserializing Avro message for id -1
+  - Error deserializing schema ID
+  - Failed to deserialize data for topic to Avro
+  - 'Subject not found; error code: 40401'
+  - 'Schema not found; error code: 40403'
+  - Error retrieving Avro value schema version for id
+  - 'Missing required configuration "schema.registry.url" which has no default value'
+  - value.converter.schema.registry.url
+  - io.confluent.connect.avro.AvroConverter
+  - value.subject.name.strategy RecordNameStrategy
+  - auto.register.schemas
+  - Network connection error while deserializing data for topic
+runbook:
+  family: kafka-connect
+  author: nayan
+  reviewer: gauri
+  reproduced:
+    date: "2026-12-14"
+    versions:
+      - "Kafka Connect 4.3.1 (Java 21.0.9) with the Confluent Avro converter 8.4.1"
+      - "Kafka Connect 3.2.0 (Java 11.0.17) with the Avro converter 7.0.1 from its image, both against Confluent Schema Registry 8.4.1"
+    lab: labs/runbooks/kafka-connect/converter-errors-schemas-enable-magic-byte
+    summary: "File sinks read plain JSON, JSON in the schema envelope and Avro records with the JSON and Avro converters, one setting changed at a time. Plain JSON with schemas.enable at its default, string keys, JSON read as Avro and Avro read as JSON failed the task, and so did a registry URL without its prefix, a subject the converter could not find (40401) and a registry without the schema ID (40403); each fix let the same records through. value.converter.schemas.enable=false without value.converter was ignored on both versions, and with the registry stopped a sink with errors.tolerance=all sent all 3 records to its dead letter queue."
+---
+
+import * as R from '@site/src/components/runbooks';
+
+A Kafka Connect converter turns the bytes of each record key and value into Connect data before the connector sees them. When it cannot, the task fails with `Tolerance exceeded in error handler`, and the converter's own message is the last `Caused by:` line of the trace. On this page the cause was always one of two things: the converter did not match how the records were written, or it could not get the schema it needed from Schema Registry.
+
+<R.Byline />
+
+<R.Disclosure />
+
+**The short answer.** Read the last `Caused by:` line of the failed task's trace, then check which converter the task used. The worker logs `Set up the value converter ... using the connector config`, or `... using the worker config`, each time a task starts.
+
+- **`JsonConverter with schemas.enable requires "schema" and "payload" fields`:** the records are plain JSON. Set `value.converter.schemas.enable=false` together with `value.converter` in the connector. See [Issue 1](#issue-1-plain-json-and-schemasenable).
+- **`Converting byte[] to Kafka Connect data failed due to serialization error`:** the JSON converter read bytes that are not JSON, such as a string key or an Avro value. See [Issue 2](#issue-2-a-key-the-converter-cannot-read) and [Issue 3](#issue-3-unknown-magic-byte).
+- **`Unknown magic byte!`:** the Avro converter read bytes that a Schema Registry serializer did not write. See [Issue 3](#issue-3-unknown-magic-byte).
+- **`schema.registry.url`, `error code: 40401`, `error code: 40403` or a network error:** the Avro converter could not get the schema from Schema Registry. See [Issues 4 to 7](#issue-4-the-converter-has-no-registry-url).
+
+<TLDR title='Key takeaways'>
+
+- A converter setting in a connector counts only next to the converter class. `value.converter.schemas.enable=false` without `value.converter` changed nothing, and the worker logged `using the worker config`, on **Kafka Connect 3.2.0** and on **Kafka Connect 4.3.1**.
+- The first byte of a record shows its format. The Avro records the registry's serializer wrote start with `00` and a 4-byte schema ID; the plain JSON records start with `7b`, the `{` character, which is the byte the Avro converter calls an unknown magic byte.
+- With `errors.tolerance=all`, a Schema Registry outage sent all 3 records of a topic to the dead letter queue. The sink never wrote them, also after the registry was back.
+
+</TLDR>
+
+## What you see
+
+A file sink with `value.converter=org.apache.kafka.connect.json.JsonConverter` read plain JSON such as `{"id":1,"item":"book","qty":2}`. The task failed on its first record, and the worker log printed the same three lines on both versions:
+
+```text
+ERROR  ||  WorkerSinkTask{id=json-default-0} Task threw an uncaught and unrecoverable exception. Task is being killed and will not recover until manually restarted   [org.apache.kafka.connect.runtime.WorkerTask]
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: JsonConverter with schemas.enable requires "schema" and "payload" fields and may not contain additional fields. If you are trying to deserialize plain JSON data, set schemas.enable=false in your converter configuration.
+```
+
+The connector stayed `RUNNING` with its task `FAILED`, and the sink wrote nothing. Every failure on a record on this page printed that wrapper line and `Tolerance exceeded in error handler` first, and the last `Caused by:` line tells them apart. These are the last lines from **Kafka Connect 4.3.1** with the Avro converter 8.4.1:
+
+| Last `Caused by:` line | What the converter met | Issue |
+| --- | --- | --- |
+| `DataException: JsonConverter with schemas.enable requires "schema" and "payload" fields ...` | Plain JSON, with `schemas.enable=true` | [1](#issue-1-plain-json-and-schemasenable) |
+| `JsonParseException: Unrecognized token 'order' ...`, under `Converting byte[] to Kafka Connect data failed due to serialization error:` | The string key `order-1`, read as JSON | [2](#issue-2-a-key-the-converter-cannot-read) |
+| `IllegalArgumentException: Unknown magic byte!` | JSON, or a string key, read by the Avro converter | [3](#issue-3-unknown-magic-byte) |
+| `CharConversionException: Invalid UTF-32 character ...`, under `Converting byte[] to Kafka Connect data failed due to serialization error:` | Avro, read by the JSON converter | [3](#avro-read-with-the-json-converter) |
+| `ConfigException: Missing required configuration "schema.registry.url" which has no default value.` | No `value.converter.schema.registry.url` | [4](#issue-4-the-converter-has-no-registry-url) |
+| `RestClientException: Subject 'orders-rns-value' not found.; error code: 40401` | A subject that is not in the registry | [5](#issue-5-subject-not-found-error-code-40401) |
+| `RestClientException: Schema 1 not found; error code: 40403` | A schema ID that is not in the registry | [6](#issue-6-schema-not-found-error-code-40403) |
+| `UnknownHostException: schema-registry`, under `NetworkException: Network connection error while deserializing data for topic orders-avro: schema-registry` | A registry that does not answer | [7](#issue-7-the-registry-is-unreachable) |
+
+### The same messages across versions
+
+The JSON converter printed the same messages on both versions. Its `schemas.enable` message is also the same in the Kafka source at the [0.10.2.2](https://github.com/apache/kafka/blob/0.10.2.2/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverter.java), [2.0.0](https://github.com/apache/kafka/blob/2.0.0/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverter.java) and [4.3.1](https://github.com/apache/kafka/blob/4.3.1/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverter.java) tags. The Avro converter's lines changed with its version:
+
+| What failed | Avro converter 7.0.1, Kafka Connect 3.2.0 | Avro converter 8.4.1, Kafka Connect 4.3.1 |
+| --- | --- | --- |
+| Bytes not in the wire format (Issue 3) | `SerializationException: Unknown magic byte!` | `SerializationException: Error deserializing schema ID`, then `IllegalArgumentException: Unknown magic byte!` |
+| The subject (Issue 5) | `Error retrieving Avro value schema version for id 1` | `Error retrieving Avro value schema version for id SchemaId{schemaType='AVRO', id=1, guid='null', messageIndexes=null}` |
+| The schema ID (Issue 6) | `Error retrieving Avro value schema for id 1` | `Error retrieving Avro value schema for id SchemaId{schemaType='AVRO', id=1, guid='null', messageIndexes=null}` |
+| The registry (Issue 7) | `DataException: Failed to deserialize data for topic orders-avro to Avro:`, then `Error retrieving Avro value schema for id 1` and the network error | `NetworkException: Network connection error while deserializing data for topic orders-avro: schema-registry` |
+
+Two older spellings come from the source and were not run:
+
+- Avro converter 5.3 and older wrap the magic byte check in one more line, `SerializationException: Error deserializing Avro message for id -1`. From 5.4.0 the check is outside that block ([v5.3.0](https://github.com/confluentinc/schema-registry/blob/v5.3.0/avro-serializer/src/main/java/io/confluent/kafka/serializers/AbstractKafkaAvroDeserializer.java), [v5.4.0](https://github.com/confluentinc/schema-registry/blob/v5.4.0/avro-serializer/src/main/java/io/confluent/kafka/serializers/AbstractKafkaAvroDeserializer.java)).
+- Schema Registry 5.4 and older answer `Subject not found.` and `Schema not found`, without the subject or the ID, so the line reads `Subject not found.; error code: 40401`, as in the title of Stack Overflow question [50526781](https://stackoverflow.com/questions/50526781). From 5.5.0 the registry names them ([v5.4.11](https://github.com/confluentinc/schema-registry/blob/v5.4.11/core/src/main/java/io/confluent/kafka/schemaregistry/rest/exceptions/Errors.java), [v5.5.0](https://github.com/confluentinc/schema-registry/blob/v5.5.0/core/src/main/java/io/confluent/kafka/schemaregistry/rest/exceptions/Errors.java)). Both runs used registry 8.4.1.
+
+## How a converter reads a record
+
+Every task has a key converter and a value converter. The worker configuration sets both, and a connector replaces one only by naming a converter class: the [Kafka documentation](https://kafka.apache.org/43/kafka-connect/user-guide/#configuring-connectors) describes `value.converter` in a connector as "(optional) Override the default value converter set by the worker." The converter takes its settings from the configuration that named its class, under that property as a prefix, such as `value.converter.schemas.enable` or `value.converter.schema.registry.url`.
+
+The worker logs which configuration it used each time a task starts. This is the task of Issue 1 whose connector set `value.converter.schemas.enable=false` and no `value.converter`:
+
+```text
+INFO   ||  Set up the key converter class org.apache.kafka.connect.json.JsonConverter for task json-prefix-only-0 using the worker config   [org.apache.kafka.connect.runtime.Worker]
+INFO   ||  Set up the value converter class org.apache.kafka.connect.json.JsonConverter for task json-prefix-only-0 using the worker config   [org.apache.kafka.connect.runtime.Worker]
+```
+
+The two converters expect different bytes. The last column holds the first record of a topic in the lab, as text or as bytes:
+
+| Converter | Reads | A record in the lab |
+| --- | --- | --- |
+| `org.apache.kafka.connect.json.JsonConverter`, `schemas.enable=true` (the default) | A JSON object with exactly two fields, `schema` and `payload` | `{"schema":{"type":"struct",...},"payload":{"id":1,...}}` |
+| `org.apache.kafka.connect.json.JsonConverter`, `schemas.enable=false` | Any JSON | `7b 22 69 64 22 3a 31`, which is `{"id":1` |
+| `io.confluent.connect.avro.AvroConverter` | The Confluent wire format: byte `00`, a 4-byte schema ID, then Avro binary | `00 00 00 00 01 02 08 62 6f 6f 6b 04` |
+
+The Avro record is byte `00`, schema ID `00 00 00 01`, then the Avro encoding of `id=1`, `item="book"` and `qty=2`. The [Confluent documentation](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#wire-format-schema-id-in-the-payload-prefix) calls the first byte the version byte, "which is 0 when using the schema ID, the default", and says that "The wire format applies to Kafka message keys and message values."
+
+To read an Avro record, the converter asks the registry for the schema with that ID, then for the version of that schema under a subject it names after the topic, `orders-avro-value` for the topic `orders-avro`. To write one, it registers the schema under that subject, or with `auto.register.schemas=false` only looks it up. Issues 4 to 7 are the ways those requests failed in the runs.
+
+:::note[Versions on this page]
+The runs used **Kafka Connect 4.3.1** with the Confluent Avro converter 8.4.1 from Confluent Hub, and **Kafka Connect 3.2.0** with the Avro converter 7.0.1 that its image carries in `/kafka/libs`. The workers are the Debezium Connect images `3.7.1.Final` (Java 21.0.9) and `1.9.7.Final` (Java 11.0.17), with a Kafka 4.3.1 broker and Confluent Schema Registry 8.4.1 in both runs. Converter 8.4.1 is built for Java 17, so it did not run on the older worker.
+
+The sink is the file sink that ships with Apache Kafka, and it writes each record value as one line: `Struct{...}` for a value with a schema, `{...}` for a value without one. Unless a section says otherwise, both versions gave the same result. OLake is not affiliated with Confluent.
+:::
+
+## Confirm the diagnosis
+
+**1. Read the trace.** Print the exception lines of the task trace, without the stack frames:
+
+```bash
+curl -s localhost:8083/connectors/json-default/status | jq -r '.tasks[].trace // empty' | grep -vE '^[[:space:]]+(at |\.\.\. )'
+```
+
+The last `Caused by:` line is the converter's message. Match it to the table under [What you see](#what-you-see).
+
+**2. See which converter the task used.** The lines are in the worker log each time a task starts:
+
+```bash
+docker logs <worker> 2>&1 | grep -E 'Set up the (key|value) converter .* for task json-default-0'
+```
+
+`using the worker config` means the worker's converter and its settings: the connector's own `value.converter.*` settings were not used ([Issue 1](#where-the-setting-has-to-go)).
+
+**3. Find out whether the key or the value failed.** The trace does not say. With `errors.log.enable=true` and `errors.log.include.messages=true` on the connector, the log names the stage and the record:
+
+```text
+ERROR  ||  Error encountered in task keyed-0. Executing stage 'KEY_CONVERTER' with class 'org.apache.kafka.connect.json.JsonConverter', where consumed record is {topic='orders-keyed', partition=0, offset=0, timestamp=1797243621397, timestampType=CreateTime}.   [org.apache.kafka.connect.runtime.errors.LogReporter]
+```
+
+**4. Look at the first bytes of a record.** The lab printed the start of the first value of a topic:
+
+```bash
+kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic orders-avro --from-beginning --max-messages 1 | head -c 16 | od -A n -t x1
+```
+
+```text
+00  00  00  00  01  02  08  62  6f  6f  6b  04  0a
+```
+
+A first byte of `00` followed by a small schema ID is the Confluent wire format; the last `0a` is the line end the console consumer adds. The plain JSON topic gave `7b 22 69 64 ...`, which is `{"id`.
+
+**5. Ask the registry what it holds.** The lab asked the registry from the worker container, the network the converter uses:
+
+```bash
+curl -s http://schema-registry:8081/subjects
+curl -s http://schema-registry:8081/subjects/orders-avro-value/versions/latest
+```
+
+The registry held `lab.Order`, `orders-avro-value` and `orders-mixed-value`, all three at schema ID 1. Compare the subject with the one the trace names (Issue 5), and the registry with the one the producer used (Issue 6).
+
+## Issue 1: Plain JSON and schemas.enable
+
+The JSON converter's `schemas.enable` defaults to `true`, in the converter and in the `connect-distributed.properties` of both worker images:
+
+```text
+key.converter=org.apache.kafka.connect.json.JsonConverter
+value.converter=org.apache.kafka.connect.json.JsonConverter
+key.converter.schemas.enable=true
+value.converter.schemas.enable=true
+```
+
+With it on, the converter takes only a JSON object with exactly the two fields `schema` and `payload`. The plain JSON in the topic `orders-json` failed on its first record, as under [What you see](#what-you-see).
+
+**Fix: turn schemas off for that converter, in the connector.** Set both properties:
+
+```json
+{
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false"
+}
+```
+
+The sink wrote the 3 records, as values without a schema:
+
+```text
+{item=book, qty=2, id=1}
+{item=pen, qty=3, id=2}
+{item=lamp, qty=4, id=3}
+```
+
+On **Kafka Connect 4.3.1** the failed task restarted by itself after the change. On **Kafka Connect 3.2.0** it stayed `FAILED` until `POST /connectors/json-default/tasks/0/restart`, as the [task failure runbook](/docs/runbooks/kafka-connect/task-failed-will-not-recover/#issue-1-a-record-the-converter-or-a-transformation-cannot-read) describes for any configuration change on that version.
+
+### Where the setting has to go
+
+The message says to "set schemas.enable=false in your converter configuration". Two other places to put it changed nothing, on both versions:
+
+| Connector configuration | Task | Worker log for the value converter |
+| --- | --- | --- |
+| `value.converter.schemas.enable=false`, no `value.converter` | `FAILED`, same message | `... for task json-prefix-only-0 using the worker config` |
+| `value.converter=org.apache.kafka.connect.json.JsonConverter` and `schemas.enable=false`, without the prefix | `FAILED`, same message | `... for task json-bare-0 using the connector config` |
+
+In the first, the connector named no value converter, so the worker built its own with its own `value.converter.schemas.enable=true`. In the second, the converter read only the settings under `value.converter.`.
+
+### JSON that carries its own schema
+
+The topic `orders-envelope` held the same orders in the envelope the converter expects:
+
+```json
+{"schema":{"type":"struct","name":"order","optional":false,"fields":[{"field":"id","type":"int32","optional":false},{"field":"item","type":"string","optional":false},{"field":"qty","type":"int32","optional":false}]},"payload":{"id":1,"item":"book","qty":2}}
+```
+
+With `value.converter.schemas.enable=true` the sink wrote `Struct{id=1,item=book,qty=2}` and the 2 other records, as values with a schema. With `false` nothing failed, and the sink wrote the envelope itself as the value:
+
+```text
+{schema={name=order, optional=false, type=struct, fields=[{field=id, optional=false, type=int32}, {field=item, optional=false, type=string}, {field=qty, optional=false, type=int32}]}, payload={item=book, qty=2, id=1}}
+```
+
+An envelope with a third top-level field, `"source":"web"`, failed with the same message as plain JSON: it "may not contain additional fields". A sink that needs a schema fails on records read with `schemas.enable=false`; the [S3 sink runbook](/docs/runbooks/kafka-connect/s3-sink-no-files-small-files/#parquet-without-a-schema) shows its Parquet writer doing so.
+
+### A schema for plain JSON, Kafka Connect 4.2 and later
+
+`value.converter.schema.content` gives the JSON converter one schema for every record, so plain JSON reaches the sink with a schema. It came with Kafka Improvement Proposal (KIP) [KIP-1054](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1054%3A+Support+external+schemas+in+JSONConverter) in Kafka 4.2.0 ([KAFKA-16913](https://issues.apache.org/jira/browse/KAFKA-16913)). Its description in the [converter source](https://github.com/apache/kafka/blob/4.3.1/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverterConfig.java) says that it applies only when `schemas.enable` is true and that "it exclusively affects the sink connector."
+
+```json
+{
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "true",
+  "value.converter.schema.content": "{\"type\":\"struct\",\"name\":\"order\",\"optional\":false,\"fields\":[{\"field\":\"id\",\"type\":\"int32\",\"optional\":false},{\"field\":\"item\",\"type\":\"string\",\"optional\":false},{\"field\":\"qty\",\"type\":\"int32\",\"optional\":false}]}"
+}
+```
+
+On **Kafka Connect 4.3.1** the sink wrote `Struct{id=1,item=book,qty=2}` and the 2 other records from the plain JSON of `orders-json`. **Kafka Connect 3.2.0** has no such setting, and the same configuration failed with the message under [What you see](#what-you-see).
+
+## Issue 2: A key the converter cannot read
+
+The key converter runs on every record, also in a sink like this one that writes only values. The topic `orders-keyed` held the plain JSON values with the string keys `order-1` to `order-3`, and the connector set only the value converter. The worker's JSON converter read the keys:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Converting byte[] to Kafka Connect data failed due to serialization error:
+Caused by: org.apache.kafka.common.errors.SerializationException: com.fasterxml.jackson.core.JsonParseException: Unrecognized token 'order': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+```
+
+On **Kafka Connect 3.2.0** the trace also shows the key that failed, on the line after the parser message:
+
+```text
+ at [Source: (byte[])"order-1"; line: 1, column: 7]
+```
+
+On 4.3.1 the same line reads `at [Source: REDACTED` and gives no key.
+
+The trace does not say whether the key or the value failed. The `errors.log` line under [Confirm the diagnosis](#confirm-the-diagnosis) does: `Executing stage 'KEY_CONVERTER'`.
+
+**Fix: read the keys with the converter that matches them.** With `key.converter=org.apache.kafka.connect.storage.StringConverter` added, the sink wrote the 3 records.
+
+## Issue 3: Unknown magic byte
+
+The Avro converter reads only the Confluent wire format. A sink with `value.converter=io.confluent.connect.avro.AvroConverter` on the plain JSON of `orders-json` failed at the first byte, `7b`:
+
+<Tabs groupId="kafka-connect-version">
+<TabItem value="3.2.0" label="Kafka Connect 3.2.0" default>
+
+Avro converter 7.0.1:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-json to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Unknown magic byte!
+```
+
+</TabItem>
+<TabItem value="4.3.1" label="Kafka Connect 4.3.1">
+
+Avro converter 8.4.1 adds a line, and the last exception is an `IllegalArgumentException`:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-json to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error deserializing schema ID
+Caused by: java.lang.IllegalArgumentException: Unknown magic byte!
+```
+
+</TabItem>
+</Tabs>
+
+Keys go through the same check. The topic `orders-avro` held Avro values with the string keys `order-1` to `order-3`. A connector with the Avro converter for keys as well failed with the same lines, and its `errors.log` line named the stage `KEY_CONVERTER`.
+
+**Fix: use the converter that matches how each part was written.** For that topic:
+
+```json
+{
+  "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "value.converter": "io.confluent.connect.avro.AvroConverter",
+  "value.converter.schema.registry.url": "http://schema-registry:8081"
+}
+```
+
+The sink wrote `Struct{id=1,item=book,qty=2}` and the 2 other records. For JSON values, use the JSON converter as in Issue 1. Writing the records with a Schema Registry serializer, as `kafka-avro-console-producer` did for `orders-avro`, is the other way; the lab did not change a producer.
+
+### Avro read with the JSON converter
+
+The opposite mistake fails in the JSON parser. The JSON converter with `schemas.enable=false` on `orders-avro`:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Converting byte[] to Kafka Connect data failed due to serialization error:
+Caused by: org.apache.kafka.common.errors.SerializationException: java.io.CharConversionException: Invalid UTF-32 character 0x1010862 (above 0x0010ffff) at char #1, byte #7)
+```
+
+Both versions printed these lines.
+
+A parser message about characters or encodings under `Converting byte[] to Kafka Connect data failed` means the bytes are not text. Check the first byte as in step 4 of [Confirm the diagnosis](#confirm-the-diagnosis).
+
+### One record in another format
+
+The topic `orders-mixed` held Avro records at offsets 0, 1, 3 and 4 and the plain JSON `{"id":3,"item":"lamp","qty":4}` at offset 2. With the Avro converter the task failed with `Unknown magic byte!`, and the sink wrote none of the 5 records, not even the 2 before the JSON one.
+
+**Fix: keep the bad record and let the rest through.** With `errors.tolerance=all` and a dead letter queue, set up as in the [task failure runbook](/docs/runbooks/kafka-connect/task-failed-will-not-recover/#issue-1-a-record-the-converter-or-a-transformation-cannot-read), the sink wrote the 4 Avro records and its consumer group reached offset 5. The queue held the JSON record with these headers:
+
+```text
+header __connect.errors.offset:2
+header __connect.errors.stage:VALUE_CONVERTER
+header __connect.errors.class.name:io.confluent.connect.avro.AvroConverter
+header __connect.errors.exception.class.name:org.apache.kafka.connect.errors.DataException
+header __connect.errors.exception.message:Failed to deserialize data for topic orders-mixed to Avro:
+value  {"id":3,"item":"lamp","qty":4}
+```
+
+## Issue 4: The converter has no registry URL
+
+A connector set `value.converter=io.confluent.connect.avro.AvroConverter` and `schema.registry.url` at the top level, without the `value.converter.` prefix. Both versions accepted it with HTTP 201. The task failed as it started, and the worker log said why:
+
+```text
+ERROR  ||  Failed to start task avro-url-0   [org.apache.kafka.connect.runtime.Worker]
+org.apache.kafka.common.config.ConfigException: Missing required configuration "schema.registry.url" which has no default value.
+```
+
+Kafka Connect has checked the settings of a converter named in a new connector since 3.8 ([KAFKA-13329](https://issues.apache.org/jira/browse/KAFKA-13329)). The check validates them against the settings the converter declares through `config()`, and in the source at the v8.4.1 tag, [`AvroConverter`](https://github.com/confluentinc/schema-registry/blob/v8.4.1/avro-converter/src/main/java/io/confluent/connect/avro/AvroConverter.java) declares none.
+
+**Fix: put the URL under the converter's prefix.** With `value.converter.schema.registry.url=http://schema-registry:8081` the sink wrote the 3 records. The [Confluent documentation](https://docs.confluent.io/platform/current/schema-registry/connect.html#converter-property-location-and-inheritance) puts it this way: "If you specify a converter in a connector or worker (as an override or as the only setting), you must always include both the converter and the Schema Registry URL, otherwise the connector or worker will fail."
+
+## Issue 5: Subject not found, error code 40401
+
+### On a sink: the subject name strategy
+
+The records of `orders-rns` were written with `value.subject.name.strategy=io.confluent.kafka.serializers.subject.RecordNameStrategy`, so their schema is under the subject `lab.Order`, the full name of the Avro record. The sink's converter used the default strategy and asked for `orders-rns-value`:
+
+<Tabs groupId="kafka-connect-version">
+<TabItem value="3.2.0" label="Kafka Connect 3.2.0" default>
+
+Avro converter 7.0.1:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-rns to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro value schema version for id 1
+Caused by: io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException: Subject 'orders-rns-value' not found.; error code: 40401
+```
+
+</TabItem>
+<TabItem value="4.3.1" label="Kafka Connect 4.3.1">
+
+Avro converter 8.4.1 prints the schema ID as an object:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-rns to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro value schema version for id SchemaId{schemaType='AVRO', id=1, guid='null', messageIndexes=null}
+Caused by: io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException: Subject 'orders-rns-value' not found.; error code: 40401
+```
+
+</TabItem>
+</Tabs>
+
+The schema ID was in the registry. The request that failed asked for the version of that schema under the subject the converter derived.
+
+**Fix: give the converter the producer's strategy.** With `value.converter.value.subject.name.strategy=io.confluent.kafka.serializers.subject.RecordNameStrategy` the sink wrote the 3 records. The [Confluent documentation](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#subject-name-strategy) lists the strategies; `TopicNameStrategy`, which "Derives the subject name from the topic name", is the default.
+
+### On a source: auto.register.schemas=false
+
+A file source wrote 3 lines to the topic `lines-avro` with the Avro converter and `value.converter.auto.register.schemas=false`. No subject `lines-avro-value` existed:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to serialize Avro data from topic lines-avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro schema"string"
+Caused by: io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException: Subject 'lines-avro-value' not found.; error code: 40401
+```
+
+These lines are from **Kafka Connect 4.3.1**. Converter 7.0.1 on 3.2.0 printed the same, with a space before the colon: `from topic lines-avro :`.
+
+The topic `lines-avro` was never created: no record got past the converter.
+
+**Fix: register the schema, or let the converter do it.** The lab registered the schema of the records, `"string"`, under the subject:
+
+```bash
+curl -s -X POST -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+  --data '{"schema":"\"string\""}' http://schema-registry:8081/subjects/lines-avro-value/versions
+```
+
+The registry answered with `"id":2,"version":1`. After `POST /connectors/lines-source/tasks/0/restart` the task was `RUNNING` and `lines-avro` held 3 records. Leaving `auto.register.schemas` at its default, `true`, is the other way; the [Confluent documentation](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#handle-differences-between-preregistered-and-client-derived-schemas) describes it as "whether the serializer attempts to register the schema with Schema Registry."
+
+## Issue 6: Schema not found, error code 40403
+
+The record carries only the schema ID, so the converter needs the registry that assigned it. A second registry ran on the same Kafka cluster with its own store topic, `_schemas_b`, and held no subjects. A sink with `value.converter.schema.registry.url=http://schema-registry-b:8081` on `orders-avro`:
+
+<Tabs groupId="kafka-connect-version">
+<TabItem value="3.2.0" label="Kafka Connect 3.2.0" default>
+
+Avro converter 7.0.1:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-avro to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro value schema for id 1
+Caused by: io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException: Schema 1 not found; error code: 40403
+```
+
+</TabItem>
+<TabItem value="4.3.1" label="Kafka Connect 4.3.1">
+
+Avro converter 8.4.1:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-avro to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro value schema for id SchemaId{schemaType='AVRO', id=1, guid='null', messageIndexes=null}
+Caused by: io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException: Schema 1 not found; error code: 40403
+```
+
+</TabItem>
+</Tabs>
+
+Compare the first line under the `DataException` with Issue 5: `schema for id` is the lookup by ID, `schema version for id` the lookup under the subject.
+
+**Fix: point the converter at the registry the producer used.** With the first registry's URL the same connector wrote the 3 records.
+
+## Issue 7: The registry is unreachable
+
+The registry was stopped, and a new sink on `orders-avro` started. The task reported `RUNNING` and wrote nothing while the converter tried to reach the registry, then it failed. How long that took, and the last line, depended on how the connection failed:
+
+<Tabs groupId="kafka-connect-version">
+<TabItem value="3.2.0" label="Kafka Connect 3.2.0" default>
+
+The task was still `RUNNING` 20 seconds after it started, and `FAILED` 61 seconds after the connector was created. Avro converter 7.0.1 has no wrapper for network errors:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.connect.errors.DataException: Failed to deserialize data for topic orders-avro to Avro:
+Caused by: org.apache.kafka.common.errors.SerializationException: Error retrieving Avro value schema for id 1
+Caused by: java.net.SocketTimeoutException: connect timed out
+```
+
+</TabItem>
+<TabItem value="4.3.1" label="Kafka Connect 4.3.1">
+
+The task was `FAILED` 10 seconds after the connector was created. Avro converter 8.4.1 wraps the error in a `NetworkException`:
+
+```text
+org.apache.kafka.connect.errors.ConnectException: Tolerance exceeded in error handler
+Caused by: org.apache.kafka.common.errors.NetworkException: Network connection error while deserializing data for topic orders-avro: schema-registry
+Caused by: org.apache.kafka.common.errors.SerializationException: java.net.UnknownHostException: schema-registry
+Caused by: java.net.UnknownHostException: schema-registry
+```
+
+</TabItem>
+</Tabs>
+
+**Fix: restart the task once the registry answers.** After the registry was started again, `POST /connectors/avro-down/tasks/0/restart` brought the task to `RUNNING` and the sink wrote the 3 records.
+
+### errors.tolerance=all during an outage
+
+A second sink with `errors.tolerance=all` and a dead letter queue started while the registry was stopped. Its task stayed `RUNNING`, wrote nothing, and its consumer group moved to offset 3 of 3. The 3 records went to the queue with these headers:
+
+```text
+header __connect.errors.stage:VALUE_CONVERTER
+header __connect.errors.class.name:io.confluent.connect.avro.AvroConverter
+header __connect.errors.exception.class.name:org.apache.kafka.common.errors.NetworkException
+header __connect.errors.exception.message:Network connection error while deserializing data for topic orders-avro: schema-registry
+```
+
+Those headers are from converter 8.4.1 on **Kafka Connect 4.3.1**. With converter 7.0.1 on **Kafka Connect 3.2.0** the same 3 records went to the queue, but the headers did not name the network: they read `org.apache.kafka.connect.errors.DataException` and `Failed to deserialize data for topic orders-avro to Avro:`, the same as for the JSON record in [Issue 3](#one-record-in-another-format).
+
+After the registry was back, the tolerant sink was still `RUNNING` 30 seconds later, had written nothing, and its consumer group stayed at offset 3, on both versions. The 3 records were in the dead letter queue only; the lab did not replay them.
+
+## Debezium images and the Avro converter
+
+A Debezium connector "Serializes the record key and value into a binary form by using the configured Kafka Connect converters", in the words of the [Debezium documentation](https://debezium.io/documentation/reference/3.7/configuration/avro.html), so the settings on this page apply to it. The lab did not run a Debezium connector, but it used two Debezium worker images: `1.9.7.Final` carries the Avro converter 7.0.1 in `/kafka/libs`, and `3.7.1.Final` carries none. The same page says: "Beginning with Debezium 2.0.0, Confluent Schema Registry support is not included in the Debezium containers."
+
+A converter class the worker does not have fails earlier, when the connector is created, with `Class io.confluent.connect.avro.AvroConverter could not be found.` The [connector class runbook](/docs/runbooks/kafka-connect/connector-class-not-found/#issue-9-a-converter-that-is-not-installed) shows that failure and the install.
+
+## Prevent it
+
+- Set converters in the connector as a full set: the class and every prefixed setting, for the key and for the value.
+- After you create a connector, check its `Set up the ... converter` lines in the worker log.
+- Set `errors.log.enable=true` and `errors.log.include.messages=true`, so that a failure names the stage, `KEY_CONVERTER` or `VALUE_CONVERTER`, and the record.
+- Agree on one format per topic, keys included. One record in another format stopped the sink in Issue 3.
+- Give a connector the Schema Registry URL and the subject name strategy of the producers.
+- Alert on a `FAILED` task. With `errors.tolerance=all`, also watch the size of the dead letter queue: a registry outage filled it in Issue 7.
+
+:::note[How OLake Go handles this]
+
+OLake Go does not run on Kafka Connect and has no converters. Its [Kafka connector](/docs/connectors/kafka/#columns-transferred) reads message values that are "a JSON object, or Avro or JSON Schema in Confluent wire format with a Confluent Schema Registry configured", and "Without a schema registry, OLake Go reads every value as JSON." It shares the outage of Issue 7 in its own way: a value it cannot parse, including "Avro whose schema cannot be fetched from the registry", is logged as `failed to parse message` and skipped, and "Their offsets are still committed, so later syncs do not read them again".
+
+**To try it:** OLake Go needs no Connect worker and no converter settings, and the [Kafka to Iceberg guide](/docs/integrations/kafka-to-iceberg/) walks through a job from start to finish.
+
+:::
+
+<R.HowWeReproduced />
+
+## References
+
+- Apache Kafka 4.3: [configuring connectors](https://kafka.apache.org/43/kafka-connect/user-guide/#configuring-connectors), [`key.converter`](https://kafka.apache.org/43/configuration/kafka-connect-configs/#connectconfigs_key.converter), [`value.converter`](https://kafka.apache.org/43/configuration/kafka-connect-configs/#connectconfigs_value.converter), [error reporting in Connect](https://kafka.apache.org/43/kafka-connect/user-guide/#error-reporting-in-connect)
+- Kafka source at the 4.3.1 tag: [`JsonConverter.java`](https://github.com/apache/kafka/blob/4.3.1/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverter.java), [`JsonConverterConfig.java`](https://github.com/apache/kafka/blob/4.3.1/connect/json/src/main/java/org/apache/kafka/connect/json/JsonConverterConfig.java), [`Worker.java`](https://github.com/apache/kafka/blob/4.3.1/connect/runtime/src/main/java/org/apache/kafka/connect/runtime/Worker.java)
+- [KIP-1054](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1054%3A+Support+external+schemas+in+JSONConverter) and [KAFKA-16913](https://issues.apache.org/jira/browse/KAFKA-16913) (`schema.content`, Kafka 4.2.0); [KAFKA-13329](https://issues.apache.org/jira/browse/KAFKA-13329) (converter settings checked at creation, Kafka 3.8.0)
+- Confluent: [converters and Schema Registry in Kafka Connect](https://docs.confluent.io/platform/current/schema-registry/connect.html#converter-property-location-and-inheritance), [wire format](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#wire-format-schema-id-in-the-payload-prefix), [subject name strategy](https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html#subject-name-strategy), [Schema Registry API errors](https://docs.confluent.io/platform/current/schema-registry/develop/api.html#errors)
+- Confluent Schema Registry source: `AbstractKafkaAvroDeserializer.java` at [v5.3.0](https://github.com/confluentinc/schema-registry/blob/v5.3.0/avro-serializer/src/main/java/io/confluent/kafka/serializers/AbstractKafkaAvroDeserializer.java) and [v5.4.0](https://github.com/confluentinc/schema-registry/blob/v5.4.0/avro-serializer/src/main/java/io/confluent/kafka/serializers/AbstractKafkaAvroDeserializer.java), `Errors.java` at [v5.4.11](https://github.com/confluentinc/schema-registry/blob/v5.4.11/core/src/main/java/io/confluent/kafka/schemaregistry/rest/exceptions/Errors.java) and [v5.5.0](https://github.com/confluentinc/schema-registry/blob/v5.5.0/core/src/main/java/io/confluent/kafka/schemaregistry/rest/exceptions/Errors.java), [`AvroConverter.java` at v8.4.1](https://github.com/confluentinc/schema-registry/blob/v8.4.1/avro-converter/src/main/java/io/confluent/connect/avro/AvroConverter.java)
+- Debezium 3.7: [Avro serialization](https://debezium.io/documentation/reference/3.7/configuration/avro.html)
+- Stack Overflow, the most viewed questions: [45928768](https://stackoverflow.com/questions/45928768) (`schemas.enable`), [52399417](https://stackoverflow.com/questions/52399417) (`Unknown magic byte`), [50526781](https://stackoverflow.com/questions/50526781) and [55801680](https://stackoverflow.com/questions/55801680) (40401), [54230627](https://stackoverflow.com/questions/54230627) (40403)
+- Related runbooks: [task failure, restarts and the dead letter queue](/docs/runbooks/kafka-connect/task-failed-will-not-recover/), [connector or converter class not found](/docs/runbooks/kafka-connect/connector-class-not-found/), [S3 sink, including Parquet without a schema](/docs/runbooks/kafka-connect/s3-sink-no-files-small-files/)

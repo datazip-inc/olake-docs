@@ -5,7 +5,7 @@
  */
 import { PEOPLE, type Person } from '@site/src/data/integrations'
 
-export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'iceberg'
+export type RunbookFamilyId = 'postgres' | 'mysql' | 'sql-server' | 'debezium' | 'kafka-connect' | 'flink' | 'airbyte' | 'aws-dms' | 'iceberg'
 
 export interface RunbookFamily {
   id: RunbookFamilyId
@@ -64,6 +64,30 @@ export const FAMILIES: Record<RunbookFamilyId, RunbookFamily> = {
     product: 'Apache Kafka Connect',
     owner: 'the Apache Software Foundation',
     docs: 'https://kafka.apache.org/documentation/#connect',
+    relation: 'alternative'
+  },
+  flink: {
+    id: 'flink',
+    label: 'Flink',
+    product: 'Apache Flink CDC',
+    owner: 'the Apache Software Foundation',
+    docs: 'https://nightlies.apache.org/flink/flink-cdc-docs-stable/',
+    relation: 'alternative'
+  },
+  airbyte: {
+    id: 'airbyte',
+    label: 'Airbyte',
+    product: 'Airbyte',
+    owner: 'Airbyte, Inc.',
+    docs: 'https://docs.airbyte.com/platform/deploying-airbyte',
+    relation: 'alternative'
+  },
+  'aws-dms': {
+    id: 'aws-dms',
+    label: 'AWS DMS',
+    product: 'AWS Database Migration Service',
+    owner: 'Amazon Web Services',
+    docs: 'https://docs.aws.amazon.com/dms/latest/userguide/Welcome.html',
     relation: 'alternative'
   },
   iceberg: {

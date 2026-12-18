@@ -141,6 +141,30 @@ const CommunityIndexPage = () => {
 
   const communityMeets = [
     {
+      title: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      subtitle:
+        'The OLake engineering team walks through OLake Go v1.0: Streams V2, GitOps and Kafka upsert for Apache Iceberg, with live demos of GitOps and Kafka upsert, plus snapshot expiry in OLake Fusion.',
+      route: '/webinar/w-16-olake-go-v1-release',
+      img: `/img/webinars/w-16-olake-go-v1-release.webp`,
+      alt: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '26 November 2026'
+    },
+    {
+      title: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      subtitle:
+        'Spark, Snowflake, Athena and Databricks each support different Iceberg delete formats. Ankit Sharma, Lead Engineer at OLake, explains equality deletes, position deletes and deletion vectors, and demos Postgres CDC into Snowflake Horizon with the same table queried from Snowflake and Spark.',
+      route: '/webinar/w-17-iceberg-deletes-write-once-query-anywhere',
+      img: `/img/webinars/w-17-iceberg-deletes-write-once-query-anywhere.webp`,
+      alt: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
+      status: 'archived',
+      button: 'secondary',
+      CTA: 'Watch Now',
+      date: '15 October 2026'
+    },
+    {
       title: 'OLake 10th Community Meetup',
       subtitle:
         "OLake Community Call | Engineers, Contributors & What's Next. We're moving into double digits with these calls. We'll talk openly about where OLake is headed next, new integrations (S3, MSSQL, DB2), MOR→COW improvements, Kubernetes enhancements, and community highlights. Join us for an open discussion—questions, ideas, and feedback welcome.",
@@ -491,48 +515,6 @@ const CommunityIndexPage = () => {
             <p className='text-[13px] text-olake-muted'>
               Earn swag, recognition, and exclusive benefits
             </p>
-          </div>
-        </Card>
-      </Section>
-
-      {/* Google Summer of Code Section */}
-      <Section>
-        <SectionHeading
-          title='Google Summer of Code at OLake (2026 closed)'
-          body='OLake took part in Google Summer of Code 2026, and applications are closed. The project ideas, proposal guidelines and template stay up as reference.'
-          align='center'
-        />
-        <Card className='mx-auto mt-[28px] max-w-[860px] p-[24px] lg:mt-[44px] lg:p-[40px]'>
-          <div className='flex flex-col gap-[20px] sm:flex-row sm:items-start sm:gap-[28px]'>
-            <img
-              src='/img/logo/olake-blue.svg'
-              alt='OLake'
-              width={48}
-              height={48}
-              loading='lazy'
-              decoding='async'
-              className='block h-[48px] w-[48px] shrink-0'
-            />
-            <div className='min-w-0 flex-1'>
-              <h3 className='text-[22px] font-normal text-olake-ink'>
-                GSoC 2026 (applications closed)
-              </h3>
-              <p className='mt-[8px] text-[14px] leading-[1.6] text-olake-text-2 lg:text-[15px]'>
-                Contributor applications closed on Mar 31, 2026. The open project idea (Prometheus
-                metrics), the proposal guidelines and the template stay up for future rounds.
-              </p>
-              <div className='mt-[20px] flex flex-wrap gap-[8px] lg:gap-[12px]'>
-                <Button href='/community/gsoc' size='lg'>
-                  <PiGraduationCap aria-hidden='true' /> GSoC at OLake
-                </Button>
-                <Button href='/community/ideas' variant='secondary' size='lg'>
-                  <PiLightbulb aria-hidden='true' /> Project Ideas
-                </Button>
-                <Button href='/community/proposal-guidelines' variant='secondary' size='lg'>
-                  Proposal Guidelines
-                </Button>
-              </div>
-            </div>
           </div>
         </Card>
       </Section>
