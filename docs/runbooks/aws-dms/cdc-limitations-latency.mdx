@@ -2,7 +2,6 @@
 title: "AWS DMS CDC limitations and latency by source engine"
 description: "What AWS DMS 3.6.1 drops or changes when it reads PostgreSQL and MySQL changes into S3, the task log line for each, the fix, and what the latency metrics miss."
 sidebar_label: CDC limitations and latency
-unlisted: true
 keywords:
   - aws dms limitations
   - aws dms cdc
@@ -29,6 +28,7 @@ keywords:
 runbook:
   family: aws-dms
   author: nayan
+  reviewer: gauri
   reproduced:
     date: "2026-12-16"
     versions:
@@ -95,6 +95,17 @@ The lab ran AWS DMS 3.6.1 (build 3.6.1.R4278 in the task log) on a `dms.t3.small
 
 AWS DMS 3.5.4 was not run. On 16 December 2026 it was still the default engine version, with no new instances after 31 January 2027 and an end of life on 31 March 2027, and AWS had not set those dates for 3.6.1 ([release notes](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_ReleaseNotes.html), checked Dec 2026). Both versions support PostgreSQL 17 and 18 and MySQL 8.4 as sources, and neither supports MySQL's compressed transaction payloads ([sources](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.Sources.html), checked Dec 2026).
 :::
+
+### How to read the S3 files
+
+DMS writes each table to its own folder, `<schema>/<table>/`: the full load as `LOAD00000001.csv`, and each later batch of changes as a file named after the time it was written, such as `20261216-060752376.csv`. Every row starts with two columns that the task adds:
+
+| Column | Meaning |
+| --- | --- |
+| `Op` | `I` for an insert, `U` for an update, `D` for a delete. Full load rows are `I` |
+| `commit_ts` | When the change was committed on the source |
+
+The other columns are the table's own. The tables on this page leave `commit_ts` out where it adds nothing.
 
 ## Why it happens
 
@@ -251,7 +262,16 @@ What happens when a stopped task's binary log file is removed is in the [binlog 
 [SOURCE_CAPTURE  ]W:  Table 'lab'.'events_nopk' doesn't have Primary Key on source.  (postgres_endpoint_metadata.c:2333)
 ```
 
-The full load file and every change file had only `Op,commit_ts,id`. An insert and an update arrived as rows with the `id` alone, and the first delete was dropped with a warning about all later ones:
+The full load file and every change file had only `Op,commit_ts,id`. This is what each change on the source became in S3:
+
+| On the source | `lab.events_nopk` (`id`, `status`) | In S3 |
+| --- | --- | --- |
+| Before the task | `1 new`, `2 new` | Full load: `I,1`, `I,2` |
+| `INSERT INTO lab.events_nopk VALUES (3, 'new')` | `3 new` added | `I,3` |
+| `UPDATE lab.events_nopk SET status = 'shipped' WHERE id = 1` | `1 shipped` | `U,1` |
+| `DELETE FROM lab.events_nopk WHERE id = 2` | Row 2 gone | Nothing |
+
+The insert and the update arrived with the `id` alone, and the delete was dropped with a warning about all later ones:
 
 ```text
 [SOURCE_CAPTURE  ]W:  DELETE operation on table 'lab.events_nopk' was ignored as it does not have a Primary Key. Any future DELETE operations on that table will also be ignored.  (postgres_test_decoding.c:1568)
@@ -497,6 +517,8 @@ The removed columns, the deleted S3 objects, the 32 KB cut and the skipped compr
 :::note[How OLake Go handles this]
 
 OLake Go reads PostgreSQL through a `pgoutput` replication slot, and its [Amazon RDS set-up page](/docs/connectors/postgres/setup/rds/) asks for `ALTER TABLE my_table REPLICA IDENTITY FULL;` on tables without primary keys, the setting of Fix 2 in Issue 2. Its [PostgreSQL connector page](/docs/connectors/postgres/) says that by default the WAL "only includes the primary key on deletes", so delete records keep only the key until a table has `REPLICA IDENTITY FULL`.
+
+**To try it:** the [OLake Go set-up guide for Amazon RDS for PostgreSQL](/docs/connectors/postgres/setup/rds/) prepares an RDS database for a CDC sync, `REPLICA IDENTITY FULL` included.
 
 :::
 
