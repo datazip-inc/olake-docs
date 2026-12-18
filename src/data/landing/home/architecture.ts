@@ -35,6 +35,7 @@ export const ARCHITECTURE_GROUPS: ChipGroup[] = [
       'Apache Polaris',
       'Lakekeeper',
       'Snowflake Horizon',
+      'SeaweedFS',
       'Unity',
       'BigLake',
       'S3 Tables',
