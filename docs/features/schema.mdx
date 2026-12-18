@@ -18,20 +18,22 @@ Schema evolution and type changes apply only to streams with **Normalization** o
                 
 :::info[When OLake Go sees source changes]
 - **New columns** reach the destination as soon as the source sends them, when **Sync new columns automatically** is on. No new discovery is needed.
-- **New or renamed tables** appear only after a schema discovery. Since OLake Go v0.10.1, a sync does not run discovery unless it runs with `--discover-schema`, which OLake UI does not pass. Discovery runs when you open **Edit Streams** in OLake UI or run `discover`.
+- **New or renamed tables** sync only after you discover and select them. A scheduled sync never adds them on its own.
+  - **OLake UI:** open **Edit Streams** and select the new table.
+  - **CLI:** run `discover` command, then add the new table to `selected_streams.json`.
 :::
 
 ## Schema Evolution
 
 Schema evolution refers to changes in your database structure like adding, removing, or renaming columns and tables. OLake Go handles these changes to prevent pipeline failures and data loss.
 
-### Schema Evolution — Column-Level Changes
+### Schema Evolution: Column-Level Changes
 
-| Change Type                  | How OLake Go Detects & Handles It                                                                                                                                                                                                                                                                                                                                 | Typical Pipeline Impact                                               | Extra Details & Tips                                                                                                                                                                       |
-|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Adding a column**          | OLake Go adds the column when records carrying it arrive. On Iceberg, the column gets a new field ID in the table schema. On Parquet, new files contain the column and older files do not.<br /><br />The column is written without a new discovery when **Sync new columns automatically** is on (the default in OLake UI) or when the stream has no column selection. With the toggle off, the column is skipped until you select it in **Edit Streams**.                                                    | **No breakage.** Rows written before the change have no value for the column.       |  Filling the new column for existing rows makes OLake Go sync every one of those rows again. On a large table, expect a burst of writes.         |
-| **Deleting a column** |  New rows no longer carry the column, so OLake Go writes no value for it and queries return `NULL` for those rows. OLake Go never drops a destination column.<br />On Iceberg, the column stays in the table schema, so old snapshots remain queryable.<br />The next discovery (**Edit Streams** in OLake UI, or `discover`) removes it from the stream's column list.                                                                   | **No breakage.** The column stays in the destination and is `NULL` for new rows. | • BI tools keep working but show the column empty for new rows. Tell downstream users about the change.<br />• To remove the column from an Iceberg table, run `ALTER TABLE ... DROP COLUMN` in your query engine. |
-| **Renaming a column**        | OLake Go sees a rename as a new column.<br />→ The old column stays in the destination and gets no new values.<br />→ The new name is added as a new column, as in **Adding a column**. | **No breakage.** Values before the rename are in the old column; values after it are in the new one.                                                      | • Update downstream queries to use the new column name.<br />• To read across the rename, use `COALESCE(new_name, old_name)`.                                                                               |
+| Change Type                  | How OLake Go Detects & Handles It                                                                                                                                                                                                                                                                                                                                 | Typical Pipeline Impact                                               |
+|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
+| **Adding a column**          | OLake Go adds the column when records carrying it arrive. On Iceberg, the column gets a new field ID in the table schema. On Parquet, new files contain the column and older files do not.<br /><br /> • **OLake UI:** with **Sync new columns automatically** on, new columns sync on their own. If it is off, select the new column in **Edit Streams**.<br />• **CLI:** with `sync_new_columns` set to `true`, new columns sync on their own. If it is `false`, add the new column to `selected_columns` in `selected_streams.json`.                                                  | **No breakage.** Rows written before the change have no value for the column.       |  
+| **Deleting a column** |  New rows no longer carry the column, so OLake Go writes no value for it and queries return `NULL` for those rows. OLake Go never drops a destination column.<br />On Iceberg, the column stays in the table schema, so old snapshots remain queryable.<br />The next discovery (**Edit Streams** in OLake UI, or `discover`) removes it from the stream's column list.                                                                   | **No breakage.** The column stays in the destination and is `NULL` for new rows. | 
+| **Renaming a column**        | OLake Go sees a rename as a new column.<br />→ The old column stays in the destination and gets no new values.<br />→ The new name is added as a new column, as in **Adding a column**.   | **No breakage.** Values before the rename are in the old column; values after it are in the new one.                                                     | 
 | **JSON / Semi-structured key add / remove / rename** |  With Normalization on, each top-level key becomes a column. A nested object or array is stored as one JSON string column.<br />• An added top-level key becomes a new column.<br />• A removed key gets no new values.<br />• A renamed key is treated as "remove + add".<br />• Changes inside a nested object change only the JSON string, not the schema.                                                                                     | **No breakage.**                                                      |                                                                                                                                                                                            |
 
 
@@ -39,13 +41,13 @@ Schema evolution refers to changes in your database structure like adding, remov
 A new column reaches the destination only after at least one row carries a non-null value for it. OLake Go drops null values before writing, so a column that is null in every row never appears in a batch. This applies to Iceberg and Parquet, and only to columns that appear after the table exists. Columns known at discovery are created with the table, even when they are all null.
 :::
 
-### Schema Evolution — Table-Level Changes
+### Schema Evolution: Table-Level Changes
 
-| Change Type                              | How OLake Go Detects & Handles It                                                                                                                                                                                                 | Typical Pipeline Impact                                                                          | Extra Details & Tips                                                                                                                       |
-|------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| **Adding a table**              |  A new source table appears in the stream list after the next discovery. **You choose which ones to sync.** Once added, OLake Go applies whichever sync mode you've configured. Tables not selected to sync are ignored.               | **No breakage.** Pipelines for existing tables run as usual; disabled tables simply do not sync. | Initial full loads run in parallel.                                                    |
-| **Deleting a table** | No new data will get added to the deleted table. Existing table data and metadata remain queryable.                                                                                                                            | **No breakage.** Downstream queries on historic data still work; new inserts stop.               | If the table is recreated with the same name, OLake Go writes to the same destination table. On Iceberg, a column whose new type the table cannot hold fails the sync. Run [Clear Destination](/docs/getting-started/job-level-properties/#8-clear-destination) for that stream first. |
-| **Renaming a table**                     | When a source table is renamed, OLake Go treats it as a new table. It is discovered as a new stream in schema discovery. Once you enable sync for this table, OLake Go applies the configured sync mode.<br/> <br/>• The old Iceberg table keeps historical data. | **No breakage**, but post-rename data lands in a separate table unless you merge histories.      | To keep writing to the old destination table, set the new stream's `destination_table` in `streams.json` to the old table name.          |
+| Change Type                              | How OLake Go Detects & Handles It                                                                                                                                                                                                 | Typical Pipeline Impact                                                                          | 
+|------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------|
+| **Adding a table**              |  A new source table syncs only after you discover and select the tables. Tables that are not selected are ignored.<br />• **OLake UI:** open **Edit Streams** and select the new table.<br />• **CLI:** run `discover` command, then add the new table to the `selected_streams.json`.<br /> Once added, OLake Go applies whichever sync mode you've configured. Tables not selected to sync are ignored.               | **No breakage.** Pipelines for existing tables run as usual; disabled tables simply do not sync. | 
+| **Deleting a table** | No new data will get added to the deleted table. Existing table data and metadata remain queryable. <br/> <br/>  If the table is recreated with the same name in the same schema, OLake Go keeps writing to the same destination table. Rows from the old table stay.<br />• Same column types, or a [supported type widening](/docs/features/schema/?destination=iceberg#supported-data-type-conversions): the sync continues.<br />• Any unsupported type change: on Iceberg, the sync fails.  Run [Clear Destination](/docs/getting-started/job-level-properties/#8-clear-destination) for that stream first.           | **No breakage.** Downstream queries on historic data still work; new inserts stop.               |
+| **Renaming a table**                     | When a source table is renamed, OLake Go treats it as a new table. It is discovered as a new stream in schema discovery. Once you enable sync for this table, OLake Go applies the configured sync mode. The old Iceberg table keeps historical data. | **No breakage**, but post-rename data lands in a separate table unless you merge histories.     |
 
 ## Schema Data Type Changes
 
@@ -197,7 +199,7 @@ These scenarios apply to both Iceberg and Parquet.
 
 When a new column appears in your source data:
 
-- OLake Go writes the column as soon as records carrying it arrive, when **Sync new columns automatically** is on. With it off, select the column in **Edit Streams** first.
+- OLake Go writes the column as soon as records carrying it arrive, when **Sync new columns automatically** is on. With it off, select the columns from the columns section in the **Edit Streams** first.
 - Iceberg adds the column to the table schema. Parquet writes it in new files, and older files do not contain it.
 - New data includes values for this column.
 - Rows written before the change have no value for this column.
@@ -263,12 +265,9 @@ The following conversions are handled:
 - **INT32 → INT64**
 - **BOOLEAN, INT32, INT64 or FLOAT32 → FLOAT64**
 
-When a column receives a value of a wider type:
-- OLake Go writes newly created Parquet files with the wider type.
-- Older Parquet files keep their original column type.
-- Values are converted. 
-- The wider type lasts until the end of the sync.
-- The sync continues.
+When a column receives a value of a wider type, the sync does not fail:
+- New Parquet files use the wider type.
+- Older Parquet files keep the old type.
 
 :::note
 INT64 values above 2^53 (9,007,199,254,740,992) lose precision when stored as FLOAT64.
@@ -281,7 +280,7 @@ When a column receives numbers mixed with text, or numbers mixed with timestamps
 - OLake Go writes newly created Parquet files with the column as `STRING`.
 - Values are stored as their string form.
 - Older Parquet files keep their original column type.
-- The sync continues.
+- The sync continues. Handle the mixed column types in your query engine, because reading old and new files together may fail.
 
 </TabItem>
 </Tabs>
