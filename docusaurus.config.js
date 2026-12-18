@@ -518,6 +518,11 @@ const config = {
           // Author pages removed for authors without posts
           { to: '/blog/authors', from: '/blog/authors/pavan' },
           { to: '/blog/authors', from: '/blog/authors/arsham' },
+          // One page per "X to Iceberg" question: the older setup posts were merged into the tested integration guides
+          { to: '/docs/integrations/postgres-to-iceberg/', from: '/blog/how-to-set-up-postgres-apache-iceberg' },
+          { to: '/docs/integrations/postgres-to-iceberg/?catalog=glue', from: '/blog/postgres-to-iceberg-using-glue' },
+          { to: '/docs/integrations/mysql-to-iceberg/', from: '/blog/mysql-apache-iceberg-replication' },
+          { to: '/docs/integrations/mongodb-to-iceberg/', from: '/blog/how-to-set-up-mongodb-apache-iceberg' },
           // The per-engine MySQL to Iceberg posts were merged into one post with an engine tab each
           { to: '/blog/mysql-to-iceberg-query-engines/?engine=clickhouse', from: '/blog/mysql-to-iceberg-clickhouse' },
           { to: '/blog/mysql-to-iceberg-query-engines/?engine=presto', from: '/blog/mysql-to-apache-iceberg-presto' },
@@ -530,7 +535,7 @@ const config = {
           { to: '/blog/why-iceberg/', from: '/iceberg/why-iceberg/' },
           { to: '/blog/move-to-iceberg/', from: '/iceberg/move-to-iceberg/' },
           { to: '/blog/paimon-vs-iceberg/', from: '/iceberg/paimon-vs-iceberg/' },
-          { to: '/blog/postgres-to-iceberg-using-glue/', from: '/iceberg/postgres-to-iceberg-using-glue/' },
+          { to: '/docs/integrations/postgres-to-iceberg/?catalog=glue', from: '/iceberg/postgres-to-iceberg-using-glue/' },
           { to: '/blog/olake-iceberg-athena/', from: '/iceberg/olake-iceberg-athena/' },
           { to: '/blog/olake-iceberg-trino/', from: '/iceberg/olake-iceberg-trino/' },
           { to: '/blog/hive-partitioning-vs-iceberg-partitioning/', from: '/iceberg/hive-partitioning-vs-iceberg-partitioning/' },

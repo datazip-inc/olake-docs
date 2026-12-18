@@ -493,7 +493,10 @@ export const ENGINES: Record<EngineId, Engine> = {
       hive: { reads: 'yes', how: 'Hive Metastore client' },
       jdbc: { reads: 'yes', how: 'Iceberg JDBC catalog' },
       rest: { reads: 'yes', how: 'any Iceberg REST client' },
-      aistor: { reads: 'yes', how: 'Iceberg REST catalog built into the object store' }
+      aistor: { reads: 'yes', how: 'Iceberg REST catalog built into the object store' },
+      biglake: { reads: 'yes', how: 'Iceberg REST with a Google OAuth token' },
+      unity: { reads: 'yes', how: 'Unity Catalog Iceberg REST endpoint with a token' },
+      horizon: { reads: 'yes', how: 'Snowflake Horizon Iceberg REST endpoint with a token' }
     },
     defaultCatalog: 'polaris',
     docsUrl: 'https://iceberg.apache.org/spec/',

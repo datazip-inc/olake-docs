@@ -11,6 +11,7 @@ import Architecture from './sections/Architecture'
 import Bulletin from './sections/Bulletin'
 import CustomerStories from './sections/CustomerStories'
 import EnterpriseCta from './sections/EnterpriseCta'
+import HomeFaq from './sections/HomeFaq'
 import useRevealOnScroll from '@site/src/hooks/useRevealOnScroll'
 import '../chrome/chrome.css'
 
@@ -42,6 +43,7 @@ export default function HomePage({ latestReleaseLabel, latestReleasePath }: Home
         <Architecture />
         <Bulletin latestReleaseLabel={latestReleaseLabel} latestReleasePath={latestReleasePath} />
         <CustomerStories />
+        <HomeFaq />
         <EnterpriseCta />
       </main>
       <LakesideFooter />

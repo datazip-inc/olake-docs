@@ -36,7 +36,11 @@ export function getTabPath(el: Element): TabStep[] {
       // `olake-tab-<n>` comes from theme/TabItem: the panel order can differ from the tab bar order.
       const marked = /(?:^|\s)olake-tab-(\d+)(?:\s|$)/.exec(node.getAttribute('class') ?? '');
       const index = marked ? Number(marked[1]) : holder ? Array.prototype.indexOf.call(holder.children, node) : -1;
-      const tab = tabList?.children[index] as HTMLElement | undefined;
+      // The grouped catalog picker (components/integrations/CatalogTabs) has chips, not a <ul>.
+      const tab = (tabList?.children[index] ??
+        container?.querySelector(`:scope > .olake-catalog-picker__head [data-tab-index="${index}"]`)) as
+        | HTMLElement
+        | undefined;
       if (tab) {
         steps.unshift({
           label: (tab.textContent ?? '').trim(),

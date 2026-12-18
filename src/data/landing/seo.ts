@@ -2,6 +2,7 @@ import type { JsonLdSchema } from '@site/src/components/landing/seo/LandingSeo'
 import type { ProductFaqItem } from '@site/src/components/landing/product/ProductFaq'
 import { GO_FAQS } from './go/faq'
 import { FAQS as FUSION_FAQS } from './fusion/faqs'
+import { HOME_FAQS } from './home/faq'
 
 const SITE_URL = 'https://olake.io'
 // The design's helmet references https://olake.io/olake-go-og.png / olake-fusion-og.png,
@@ -56,7 +57,7 @@ export const GO_SEO = {
 // five JSON-LD objects from the legacy homepage (src/legacy/home-v1/index.jsx)
 // rather than shipping the site root with no structured data.
 export const HOME_SEO = {
-  title: 'Open Source Iceberg Ingestion & Maintenance Platform',
+  title: 'OLake: Open Source Iceberg Ingestion & Maintenance',
   description:
     "Open-source platform to replicate databases into Apache Iceberg with OLake Go, and keep tables fast with OLake Fusion's automated compaction and maintenance.",
   canonicalUrl: `${SITE_URL}/`,
@@ -109,7 +110,8 @@ export const HOME_SEO = {
         '@type': 'BreadcrumbList',
         itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/` }]
       }
-    }
+    },
+    faqPageSchema(HOME_FAQS)
   ] as JsonLdSchema[]
 }
 

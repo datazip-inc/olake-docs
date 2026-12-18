@@ -274,3 +274,42 @@ export function CatalogHub({ catalog: id }: { catalog: CatalogId }) {
     </>
   )
 }
+
+/**
+ * Every live guide, grouped by source: one row per source with a link to each of its guides, so the
+ * integrations overview links every "X to Y" page directly. Built from pairs.ts, so a new live pair
+ * shows up here without editing the overview.
+ */
+export function GuidesBySource() {
+  const live = PAIRS.filter((p) => p.status === 'live')
+  const sources = (Object.keys(SOURCES) as (keyof typeof SOURCES)[]).filter((s) => live.some((p) => p.source === s))
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>Source</th>
+          <th>Guides</th>
+        </tr>
+      </thead>
+      <tbody>
+        {sources.map((s) => (
+          <tr key={s}>
+            <td>{SOURCES[s].label}</td>
+            <td>
+              {live
+                .filter((p) => p.source === s)
+                .map((p, i) => (
+                  <span key={p.slug}>
+                    {i > 0 ? ', ' : ''}
+                    <Link to={`/docs/integrations/${p.slug}/`}>
+                      {SOURCES[s].label} to {p.slug.endsWith('-to-aistor') ? CATALOGS.aistor.label : ENGINES[p.engine].label}
+                    </Link>
+                  </span>
+                ))}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
