@@ -455,7 +455,7 @@ export const PAIRS: Pair[] = [
     engine: 'iceberg',
     slug: 'postgres-to-iceberg',
     status: 'live',
-    catalogs: ['polaris'],
+    catalogs: ['polaris', 'glue', 's3tables', 'lakekeeper', 'biglake', 'aistor', 'unity', 'horizon', 'nessie', 'hive', 'jdbc', 'rest'],
     defaultCatalog: 'polaris',
     tested: ['polaris'],
     alsoRead: ['spark', 'duckdb', 'trino']
@@ -465,7 +465,7 @@ export const PAIRS: Pair[] = [
     engine: 'iceberg',
     slug: 'mysql-to-iceberg',
     status: 'live',
-    catalogs: ['polaris'],
+    catalogs: ['polaris', 'glue', 's3tables', 'lakekeeper', 'biglake', 'aistor', 'unity', 'horizon', 'nessie', 'hive', 'jdbc', 'rest'],
     defaultCatalog: 'polaris',
     tested: ['polaris'],
     alsoRead: ['spark', 'duckdb', 'trino']
@@ -475,7 +475,7 @@ export const PAIRS: Pair[] = [
     engine: 'iceberg',
     slug: 'mongodb-to-iceberg',
     status: 'live',
-    catalogs: ['polaris'],
+    catalogs: ['polaris', 'glue', 's3tables', 'lakekeeper', 'biglake', 'aistor', 'unity', 'horizon', 'nessie', 'hive', 'jdbc', 'rest'],
     defaultCatalog: 'polaris',
     tested: ['polaris'],
     alsoRead: ['spark', 'duckdb', 'trino']

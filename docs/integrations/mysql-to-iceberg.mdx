@@ -1,6 +1,6 @@
 ---
-title: "MySQL to Iceberg: Binlog CDC into Polaris"
-description: "Replicate MySQL to Iceberg with open source binlog CDC: OLake Go commits Apache Iceberg tables to a Polaris catalog that Spark, DuckDB and Trino read."
+title: "MySQL CDC to Iceberg: Glue, S3 Tables or Polaris"
+description: "Replicate MySQL to Apache Iceberg with open source binlog CDC: OLake Go commits to AWS Glue, S3 Tables, Polaris, Lakekeeper, BigLake or any REST catalog."
 sidebar_label: MySQL to Iceberg
 image: /img/docs/integrations/mysql-to-iceberg/cover.webp
 keywords:
@@ -10,10 +10,18 @@ keywords:
   - open source mysql cdc to iceberg
   - mysql binlog iceberg
   - iceberg polaris
+  - mysql to iceberg aws glue
+  - mysql to s3 tables
+  - iceberg aws glue
+  - iceberg s3 tables
+  - mysql to iceberg lakekeeper
+  - iceberg rest catalog
+  - biglake iceberg
+  - minio aistor iceberg
 integration:
   source: mysql
   engine: iceberg
-  catalogs: [polaris]
+  catalogs: [polaris, glue, s3tables, lakekeeper, biglake, aistor, unity, horizon, nessie, hive, jdbc, rest]
   default: polaris
   author: shubham
   reviewer: nayan
@@ -29,6 +37,10 @@ integration:
   faq:
     - q: "What is an open source way to do CDC from MySQL into Apache Iceberg?"
       a: "OLake Go is open source under Apache 2.0 and reads the MySQL binary log directly, so the pipeline is one job and one Iceberg catalog. The first sync copies the tables in full, every later sync replays inserts, updates and deletes from the binlog, and each sync lands as one Iceberg commit. Debezium with Kafka Connect and Flink CDC are the other open source routes; both need a Kafka or Flink cluster to run."
+    - q: "Can I replicate MySQL to Iceberg on AWS Glue or Amazon S3 Tables?"
+      a: "Yes. Pick AWS Glue or Amazon S3 Tables as the catalog in the Iceberg destination, and every other step on this page stays the same. With Glue the tables sit in your own S3 bucket and Athena, Redshift and EMR read them; with S3 Tables, AWS also runs compaction and snapshot cleanup for you. The run on this page used Polaris, so the Glue and S3 Tables settings come from OLake Go's destination reference rather than from this run."
+    - q: "Can I replicate MySQL to Iceberg on Lakekeeper, BigLake, MinIO AIStor or another REST catalog?"
+      a: "Yes. OLake Go writes to twelve Iceberg catalogs: AWS Glue, Apache Polaris, Lakekeeper, Snowflake Horizon, Unity Catalog, BigLake, Amazon S3 Tables, MinIO AIStor Tables, Nessie, Hive Metastore, a JDBC database and any other Iceberg REST catalog. Pick it in the catalog picker in step 2, steps 4 and 6 follow that pick, and only the destination settings change. The run on this page used Polaris, so the other tabs come from OLake Go's destination reference. Unity Catalog takes deletion vectors only, Horizon takes positional deletes or deletion vectors, and Nessie takes no deletion vectors."
     - q: "Do I need Kafka, Debezium or Spark to get MySQL changes into Iceberg?"
       a: "No. OLake Go reads the binlog itself and has its own Iceberg writer, which uploads the Parquet data and delete files and commits the snapshot to the catalog. Spark, DuckDB and Trino are only readers on this page."
     - q: "Which Iceberg delete format does OLake Go write for Spark, DuckDB and Trino?"
@@ -43,23 +55,32 @@ integration:
 
 import * as I from '@site/src/components/integrations';
 
-MySQL to Apache Iceberg usually means Debezium, Kafka and a sink connector, or a Flink job that needs its own cluster. This guide takes an open source route with neither. OLake Go reads the MySQL binary log and commits the changes as Iceberg tables into an Apache Polaris catalog, with the files in your own bucket.
+**Short answer.** Run OLake Go, the open source (Apache 2.0) replication tool, with the MySQL binary log (binlog) as the source and an Iceberg catalog such as AWS Glue, Amazon S3 Tables, Apache Polaris, Lakekeeper or BigLake as the destination. The first sync copies every table in full, and each later sync replays the inserts, updates and deletes from the binlog as one Iceberg commit, with no Kafka, Debezium or Flink cluster in between.
 
-Polaris is an open source Iceberg REST (Representational State Transfer) catalog you run yourself. Apache Spark, DuckDB and Trino read the tables through that one endpoint, and in the run on this page all three returned the same rows.
+**The steps:**
+
+1. [Prepare MySQL for CDC](#step-1-prepare-mysql-for-cdc): turn on the binlog in row format and create a user with replication privileges.
+2. [Set up the catalog](#step-2-set-up-the-catalog): AWS Glue, Amazon S3 Tables, Apache Polaris, Lakekeeper, BigLake, MinIO AIStor Tables or another of the twelve catalogs OLake Go writes to.
+3. [Connect MySQL to OLake Go](#step-3-connect-mysql-to-olake-go) with CDC on.
+4. [Configure the Iceberg destination](#step-4-configure-the-iceberg-destination) for that catalog.
+5. [Create the job and run the first sync](#step-5-create-the-job-and-run-the-first-sync) in Full Refresh + CDC mode.
+6. [Query the tables](#step-6-query-the-tables-from-duckdb) from DuckDB, Trino, Spark or Amazon Athena.
 
 <I.IntegrationByline />
 
 <TLDR title='Key takeaways'>
 
-- OLake Go replicates MySQL into Iceberg tables in Polaris: a full historical snapshot first, then change data capture (CDC) from the binlog, with no Kafka, Debezium or Flink cluster in between.
+- OLake Go replicates MySQL into Iceberg tables in the catalog you choose (AWS Glue, Amazon S3 Tables, Apache Polaris, Lakekeeper and eight more): a full historical snapshot first, then change data capture (CDC) from the binlog, with no Kafka, Debezium or Flink cluster in between.
 - Every sync is one Iceberg commit with Parquet data files and positional delete files, so updates land as row-level changes rather than duplicate rows.
 - The same tables are open to any engine that reads an Iceberg REST catalog. Spark, DuckDB and Trino returned identical rows and totals in the run on this page.
 
 </TLDR>
 
-**The short answer.** For open source change data capture (CDC) from MySQL into Apache Iceberg, run OLake Go (Apache 2.0) with MySQL's binary log as the source and an Iceberg REST catalog such as Apache Polaris as the destination. The first sync copies each table in full; every later sync replays inserts, updates and deletes from the binlog. Spark, DuckDB and Trino then query the same tables.
+MySQL to Apache Iceberg usually means Debezium, Kafka and a sink connector, or a Flink job that needs its own cluster. This guide takes an open source route with neither. OLake Go reads the MySQL binary log and commits the changes as Iceberg tables into your Iceberg catalog, with the files in your own bucket.
 
-## How MySQL to Iceberg CDC works
+The catalog can be AWS Glue, Amazon S3 Tables, Apache Polaris, Lakekeeper, BigLake or another of the twelve OLake Go writes to, and every engine that reads it sees the same tables. The run on this page used Polaris, an open source Iceberg REST (Representational State Transfer) catalog, and Apache Spark, DuckDB and Trino returned the same rows.
+
+## How MySQL CDC to Iceberg works
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 40}}}%%
@@ -74,14 +95,14 @@ flowchart TB
     IX[row index: key to data file and row position]
     W <--> IX
   end
-  subgraph pol["Apache Polaris"]
-    H[REST catalog: table pointers, access control]
+  subgraph pol["Iceberg catalog"]
+    H[Glue, S3 Tables, Polaris, Lakekeeper or another: table pointers]
   end
   S[(S3 or MinIO bucket)]
   R[Query engines: Spark, DuckDB, Trino]
   T -- "first sync (historical snapshot): parallel reads over table chunks" --> W
   BL -- "later syncs: inserts, updates, deletes" --> W
-  H -. "1. vended storage credentials" .-> W
+  H -. "1. storage credentials, where the catalog vends them" .-> W
   W -- "2. Parquet data files and positional delete files" --> S
   W -- "3. commit snapshot" --> H
   H -- "table metadata" --> R
@@ -97,8 +118,8 @@ One thing to keep an eye on: the binlog is MySQL's replay window. MySQL deletes 
 ## What you need
 
 - **MySQL 8.0 or later** with the binlog on in `ROW` format and a user that can read it. The tables on this page ran on MySQL 8.4. Hosted MySQL on Amazon Relational Database Service (RDS), Aurora, Google Cloud SQL or Azure works the same way; step 1 links the setup guides.
-- **An Apache Polaris server and a bucket**, both reachable from OLake Go and from your query engines. The run on this page used Polaris 1.8.0 and MinIO in Docker; on AWS, use an S3 bucket and an IAM role instead.
-- **At least one engine that reads an Iceberg REST catalog.** This page shows Apache Spark 3.5.6 with Iceberg 1.10.0, DuckDB 1.5.5 and Trino 484.
+- **An Iceberg catalog and a bucket**, both reachable from OLake Go and from your query engines: AWS Glue with an S3 bucket, an Amazon S3 Tables table bucket, or an Apache Polaris server. The run on this page used Polaris 1.8.0 and MinIO in Docker; on AWS, Glue or S3 Tables with an IAM role needs no catalog server of your own. Lakekeeper, BigLake, MinIO AIStor Tables, Unity Catalog, Snowflake Horizon, Nessie, Hive Metastore, a JDBC database or any other Iceberg REST catalog work too.
+- **At least one engine that reads your catalog.** This page shows Apache Spark 3.5.6 with Iceberg 1.10.0, DuckDB 1.5.5 and Trino 484.
 - **OLake UI** from the [Docker Compose install](/docs/install/olake-ui/). The run on this page used OLake Go v1.1.0.
 - **Docker**, and about 40 minutes.
 
@@ -130,11 +151,13 @@ CREATE TABLE orders (
 
 <I.Partial id="sources/mysql/prereqs" tables="customers, orders" />
 
-## Step 2: Set up the Polaris catalog
+## Step 2: Set up the catalog
 
 An Iceberg table is a set of files plus a catalog entry that says which metadata file is current. **Apache Polaris** holds those entries and the permissions; the Parquet files sit in your own S3 or MinIO bucket. OLake Go writes through Polaris, and every engine on this page reads through it with the credentials Polaris hands out.
 
-The [Polaris catalog page](/docs/integrations/catalogs/polaris/) lists the other engines that read it. If you already run AWS Glue, Lakekeeper or another catalog, the [Apache Iceberg overview](/docs/integrations/iceberg/) shows what changes.
+The run on this page used Polaris, which you run yourself next to your bucket; the [Polaris catalog page](/docs/integrations/catalogs/polaris/) lists the other engines that read it. On AWS, pick **AWS Glue** to keep the tables in the Glue Data Catalog, where Athena, Redshift and EMR find them, or **Amazon S3 Tables** to have AWS run compaction and snapshot cleanup for you. The other choices cover Lakekeeper, BigLake, MinIO AIStor Tables, Unity Catalog, Snowflake Horizon, Nessie, Hive Metastore, a JDBC database and any other Iceberg REST catalog. The settings for every catalog except Polaris come from OLake Go's destination reference, not from this run.
+
+Three catalogs limit the delete formats. Unity Catalog takes deletion vectors only, Horizon takes positional deletes or deletion vectors, and Nessie takes no deletion vectors, so when you create the job in step 5, OLake UI offers only what the catalog takes.
 
 <I.CatalogStrip />
 
@@ -142,6 +165,61 @@ The [Polaris catalog page](/docs/integrations/catalogs/polaris/) lists the other
 <TabItem value="polaris">
 
 <I.Partial id="catalogs/polaris/setup" />
+
+</TabItem>
+<TabItem value="glue">
+
+<I.Partial id="catalogs/glue/setup" />
+
+</TabItem>
+<TabItem value="s3tables">
+
+<I.Partial id="catalogs/s3tables/setup" />
+
+</TabItem>
+<TabItem value="lakekeeper">
+
+**Lakekeeper** is a self-hosted Iceberg REST catalog that runs in Docker or Kubernetes, with a Postgres database for its own state. Once it is up, open the Lakekeeper UI, click **Add Warehouse**, and give it a name, S3 storage, your bucket and the bucket's keys. The warehouse name is what OLake Go and every engine use. The [Lakekeeper setup](/docs/writers/iceberg/catalog/rest/?rest-catalog=lakekeeper) has a Docker Compose file with Lakekeeper, Postgres and MinIO.
+
+</TabItem>
+<TabItem value="biglake">
+
+**BigLake** is the Iceberg REST catalog in Google Cloud, and BigQuery reads its tables with no registration step. In the project that will hold the tables, enable the BigLake API, create a Cloud Storage bucket, and create a service account with **BigLake Editor** on the project and **Storage Object User** on the bucket. Download a JSON key for it. There is no catalog to create: BigLake makes one named after the bucket on OLake Go's first call. The [MySQL to BigQuery guide](/docs/integrations/mysql-to-bigquery/) shows each console step.
+
+</TabItem>
+<TabItem value="aistor">
+
+**MinIO AIStor Tables** is the Iceberg REST catalog built into MinIO's commercial object store, at the `/_iceberg` path on the S3 port, so there is no catalog server to run. Start AIStor with a license, then create a warehouse once with `mc table warehouse create <alias> olake`. The open source MinIO server does not include AIStor Tables; pair it with Polaris, Lakekeeper or Nessie instead. The [AIStor Tables catalog page](/docs/integrations/catalogs/aistor/) has the full setup.
+
+</TabItem>
+<TabItem value="unity">
+
+**Unity Catalog** is the catalog in every Databricks workspace, and the tables OLake Go creates become Unity Catalog managed Iceberg tables. In the workspace, turn on **External data access** on the metastore, create a catalog with managed storage, and grant the writing principal `EXTERNAL USE SCHEMA` on top of the usual privileges. Then create a personal access token or a service principal. The [Unity Catalog page](/docs/integrations/catalogs/unity/) has the SQL to run once.
+
+</TabItem>
+<TabItem value="horizon">
+
+**Snowflake Horizon** is the catalog in every Snowflake account, and the tables OLake Go creates become Snowflake-managed Iceberg tables. Create a database with `CATALOG = 'SNOWFLAKE'`, a role and a service user for OLake Go, a network policy for that user, and a programmatic access token (PAT). The [Horizon catalog page](/docs/integrations/catalogs/horizon/) has the SQL to run once as `ACCOUNTADMIN`.
+
+</TabItem>
+<TabItem value="nessie">
+
+**Nessie** is an open source catalog with git-style branches and tags, and it serves the Iceberg REST protocol under `/iceberg`. Run Nessie with a Postgres version store and point its default warehouse at your bucket. The [Nessie setup](/docs/writers/iceberg/catalog/rest/?rest-catalog=nessie) has a Docker Compose file with Nessie, Postgres and MinIO.
+
+</TabItem>
+<TabItem value="hive">
+
+**Hive Metastore** fits when Spark, Trino or Dataproc already use one. OLake Go talks to it over Thrift, usually on port 9083, and writes the files to your bucket. The [Hive catalog reference](/docs/writers/iceberg/catalog/hive/) covers a metastore you run, Google Cloud Dataproc Metastore and a Docker Compose setup for testing.
+
+</TabItem>
+<TabItem value="jdbc">
+
+**JDBC** uses a Postgres or MySQL database as the catalog, which is the least you can run when you have no catalog server. Create an empty database, such as `iceberg`, and a user that can create tables in it; OLake Go creates the catalog tables on its first connection. The [JDBC catalog reference](/docs/writers/iceberg/catalog/jdbc/) lists the grants and a local setup.
+
+</TabItem>
+<TabItem value="rest">
+
+**Any other Iceberg REST catalog** works through the **Generic REST** catalog type. You need the catalog's endpoint, its authentication (OAuth2 client credentials, a bearer token, SigV4 or none) and a bucket it can write to. The [REST catalog reference](/docs/writers/iceberg/catalog/rest/?rest-catalog=generic) lists every field.
 
 </TabItem>
 </I.CatalogTabs>
@@ -160,7 +238,7 @@ Here is the source form from the run on this page. MySQL ran in another containe
 
 ## Step 4: Configure the Iceberg destination
 
-<I.CatalogTabs>
+<I.CatalogTabs compact>
 <TabItem value="polaris">
 
 <I.Partial id="catalogs/polaris/writer">
@@ -170,6 +248,61 @@ Here is the destination form from the run on this page. Polaris and MinIO ran in
 <Figure src='/img/docs/integrations/mysql-to-iceberg/olake-destination-polaris.webp' alt='OLake UI Edit destination form for Apache Iceberg with catalog type Polaris, OAuth2 authentication, REST catalog URI on port 8181, catalog name olake and the MinIO S3 endpoint' caption='The Polaris destination in OLake UI: OAuth2 with the principal from step 2, and the MinIO endpoint for the files.' width='760px' />
 
 </I.Partial>
+
+</TabItem>
+<TabItem value="glue">
+
+<I.Partial id="catalogs/glue/writer" />
+
+</TabItem>
+<TabItem value="s3tables">
+
+<I.Partial id="catalogs/s3tables/writer" />
+
+</TabItem>
+<TabItem value="lakekeeper">
+
+<I.Partial id="catalogs/lakekeeper/quick" />
+
+</TabItem>
+<TabItem value="biglake">
+
+<I.Partial id="catalogs/biglake/quick" />
+
+</TabItem>
+<TabItem value="aistor">
+
+<I.Partial id="catalogs/aistor/quick" />
+
+</TabItem>
+<TabItem value="unity">
+
+<I.Partial id="catalogs/unity/quick" />
+
+</TabItem>
+<TabItem value="horizon">
+
+<I.Partial id="catalogs/horizon/quick" />
+
+</TabItem>
+<TabItem value="nessie">
+
+<I.Partial id="catalogs/nessie/quick" />
+
+</TabItem>
+<TabItem value="hive">
+
+<I.Partial id="catalogs/hive/quick" />
+
+</TabItem>
+<TabItem value="jdbc">
+
+<I.Partial id="catalogs/jdbc/quick" />
+
+</TabItem>
+<TabItem value="rest">
+
+<I.Partial id="catalogs/rest/quick" />
 
 </TabItem>
 </I.CatalogTabs>
@@ -192,12 +325,218 @@ On this page the first run copied 8 customers and 40 orders (48 records, 2.10 KB
 
 DuckDB is the quickest way to check the result from a laptop: one `ATTACH` and the whole catalog is visible.
 
-<I.CatalogTabs>
+<I.CatalogTabs compact>
 <TabItem value="polaris">
 
 <I.Partial id="engines/duckdb/connect-polaris" schema="mysql_to_iceberg_shop" />
 
 <Figure src='/img/docs/integrations/mysql-to-iceberg/duckdb-polaris-customers.webp' alt='DuckDB 1.5.5 shell querying polaris.mysql_to_iceberg_shop.customers and returning 10 rows with id, name, city and tier' caption='DuckDB 1.5.5 reading the customers table through Polaris after the change sync: 10 rows, one per key.' />
+
+</TabItem>
+<TabItem value="glue">
+
+<I.Partial id="engines/duckdb/connect-glue" schema="mysql_to_iceberg_shop" />
+
+</TabItem>
+<TabItem value="s3tables">
+
+<I.Partial id="engines/duckdb/connect-s3tables" schema="mysql_to_iceberg_shop" />
+
+</TabItem>
+<TabItem value="lakekeeper">
+
+DuckDB attaches Lakekeeper as an Iceberg REST catalog and fetches the OAuth2 token itself. On a lab server with no authentication, drop the secret and add `AUTHORIZATION_TYPE 'none'` to the `ATTACH`.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET lakekeeper_secret (
+  TYPE iceberg,
+  CLIENT_ID '<client_id>', CLIENT_SECRET '<client_secret>',
+  OAUTH2_SERVER_URI 'https://<auth-server>/oauth/token'
+);
+
+ATTACH '<warehouse name>' AS lakekeeper (
+  TYPE iceberg,
+  ENDPOINT 'http://<lakekeeper-host>:8181/catalog',
+  SECRET lakekeeper_secret
+);
+
+SELECT id, name, city, tier FROM lakekeeper.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="biglake">
+
+DuckDB attaches BigLake with a Google access token. In BigLake's default end-user credential mode it also needs an HMAC key for the service account to read the files (Cloud Storage, **Settings**, **Interoperability**). The token lasts an hour, so create the secret again when a query fails with `401`.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+-- gcloud auth print-access-token, or a token minted for the service account
+CREATE SECRET biglake_catalog (
+  TYPE iceberg,
+  TOKEN '<access token>',
+  EXTRA_HTTP_HEADERS MAP {'x-goog-user-project': '<project-id>'}
+);
+CREATE SECRET biglake_files (TYPE gcs, KEY_ID '<hmac access id>', SECRET '<hmac secret>');
+
+ATTACH 'gs://<bucket>' AS biglake (
+  TYPE iceberg,
+  ENDPOINT 'https://biglake.googleapis.com/iceberg/v1/restcatalog',
+  SECRET biglake_catalog
+);
+
+SELECT id, name, city, tier FROM biglake.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="aistor">
+
+DuckDB signs every AIStor Tables catalog call with SigV4 under the `s3tables` service, and the same S3 secret reads the files. Set `USE_SSL 1` when AIStor serves HTTPS.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+
+CREATE SECRET aistor_s3 (
+  TYPE S3,
+  KEY_ID '<access-key>', SECRET '<secret-key>',
+  ENDPOINT '<aistor-host>:9000',   -- host and port only, no scheme
+  URL_STYLE 'path', USE_SSL 0, REGION 'local'
+);
+
+ATTACH 'olake' AS aistor (
+  TYPE ICEBERG,
+  ENDPOINT 'http://<aistor-host>:9000/_iceberg',
+  AUTHORIZATION_TYPE 'sigv4',
+  SIGV4_SERVICE 's3tables',
+  SIGV4_REGION 'local',
+  SECRET aistor_s3
+);
+
+SELECT id, name, city, tier FROM aistor.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="unity">
+
+DuckDB attaches the Unity Catalog catalog with the same token, and Unity Catalog hands it short-lived storage credentials for each table. DuckDB reads the deletion vectors Unity Catalog requires from duckdb-iceberg 1.5.3.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+CREATE SECRET unity (TYPE iceberg, TOKEN '<personal access token>');
+ATTACH 'lakehouse' AS uc (
+  TYPE iceberg,
+  ENDPOINT 'https://<workspace-url>/api/2.1/unity-catalog/iceberg-rest',
+  SECRET unity,
+  ACCESS_DELEGATION_MODE 'vended_credentials'
+);
+SELECT id, name, city, tier FROM uc.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="horizon">
+
+DuckDB wants a session token for Horizon rather than the PAT itself, so exchange the PAT at the catalog's `/v1/oauth/tokens` endpoint first, as on the [Horizon catalog page](/docs/integrations/catalogs/horizon/). The session token lasts about an hour.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET horizon_secret (TYPE iceberg, TOKEN '<access_token from /v1/oauth/tokens>');
+
+ATTACH 'OLAKE_DEMO' AS horizon (
+  TYPE iceberg,
+  ENDPOINT 'https://<account_identifier>.snowflakecomputing.com/polaris/api/catalog',
+  SECRET horizon_secret,
+  ACCESS_DELEGATION_MODE 'vended_credentials'
+);
+
+SELECT id, name, city, tier FROM horizon.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="nessie">
+
+Nessie serves the Iceberg REST protocol under `/iceberg`, so DuckDB attaches it like any REST catalog. The warehouse is the one named in Nessie's `nessie.catalog.default-warehouse` setting.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET store_secret (
+  TYPE s3, KEY_ID '<access key>', SECRET '<secret key>',
+  ENDPOINT '<minio-host>:9000', URL_STYLE 'path', USE_SSL false, REGION 'us-east-1'
+);
+
+ATTACH 'warehouse' AS nessie (
+  TYPE iceberg,
+  ENDPOINT 'http://<nessie-host>:19120/iceberg',
+  AUTHORIZATION_TYPE 'none'
+);
+
+SELECT id, name, city, tier FROM nessie.mysql_to_iceberg_shop.customers ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="hive">
+
+DuckDB attaches Iceberg REST catalogs only ([DuckDB: Iceberg catalogs](https://duckdb.org/docs/2.0/core_extensions/iceberg/catalogs), checked Dec 2026), so it reads a Hive Metastore table from its newest `*.metadata.json` file in the table's `metadata/` folder. Each sync writes a new one; Trino and Spark read the metastore directly and always see the latest sync.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET lake (TYPE s3, KEY_ID '<access key>', SECRET '<secret key>', REGION '<region>');
+
+SELECT id, name, city, tier
+FROM iceberg_scan('s3://<bucket>/<path to mysql_to_iceberg_shop.customers>/metadata/<newest>.metadata.json')
+ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="jdbc">
+
+DuckDB attaches Iceberg REST catalogs only, so it reads a JDBC catalog table from its current metadata file. The catalog database keeps that path: run `SELECT metadata_location FROM iceberg_tables WHERE table_name = 'customers';` there, then scan it. Each sync writes a new file, so look the path up again before a fresh read.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET lake (TYPE s3, KEY_ID '<access key>', SECRET '<secret key>', REGION '<region>');
+
+SELECT id, name, city, tier
+FROM iceberg_scan('<metadata_location from iceberg_tables>')
+ORDER BY id;
+```
+
+</TabItem>
+<TabItem value="rest">
+
+DuckDB attaches any Iceberg REST catalog the same way. Use an OAuth2 secret as below, a bearer token secret (`TOKEN '<token>'`) or `AUTHORIZATION_TYPE 'none'`, plus an S3 secret when the catalog does not hand out storage credentials.
+
+```sql title="DuckDB"
+INSTALL iceberg; LOAD iceberg;
+INSTALL httpfs;  LOAD httpfs;
+
+CREATE SECRET rest_secret (
+  TYPE iceberg,
+  CLIENT_ID '<client_id>', CLIENT_SECRET '<client_secret>',
+  OAUTH2_SERVER_URI 'https://<auth-server>/oauth/token'
+);
+CREATE SECRET store_secret (TYPE s3, KEY_ID '<access key>', SECRET '<secret key>', REGION '<region>');
+
+ATTACH '<warehouse>' AS lake (
+  TYPE iceberg,
+  ENDPOINT 'http://<rest-endpoint>:8181',
+  SECRET rest_secret
+);
+
+SELECT id, name, city, tier FROM lake.mysql_to_iceberg_shop.customers ORDER BY id;
+```
 
 </TabItem>
 </I.CatalogTabs>
@@ -234,7 +573,7 @@ Incompatible type changes fail the sync rather than corrupt the table. `binlog_r
 
 ## Query the same tables from Trino and Spark
 
-Nothing is exported or copied for a second engine. Trino and Spark read the files OLake Go wrote, through the same Polaris endpoint.
+Nothing is exported or copied for a second engine. Trino and Spark read the files OLake Go wrote, through the same Polaris endpoint. With AWS Glue or Amazon S3 Tables as the catalog, [Amazon Athena](/docs/integrations/athena/) reads the same tables with no server to run.
 
 <Tabs groupId="engine" queryString="engine">
 <TabItem value="trino" label="Trino" default>
@@ -274,9 +613,11 @@ MySQL types in the table come from the [MySQL connector reference](/docs/connect
 
 - **Storage** is your bucket: you pay S3 or MinIO rates for the Parquet and delete files, and nothing to Polaris for holding pointers.
 - **Compute.** OLake Go runs wherever you run Docker. Each engine spends compute only when it queries, and none of them keeps its own copy.
-- **Maintenance.** Nothing compacts the tables for you. A CDC table that gets a new small file and delete file per sync wants compaction; [OLake Fusion](/docs/fusion/getting-started/overview/) does this for the catalogs OLake Go writes to, and Spark's `rewrite_data_files` works through the same Polaris endpoint.
+- **Maintenance.** On Polaris or Glue, nothing compacts the tables for you; on Amazon S3 Tables, AWS runs compaction and snapshot cleanup. A CDC table that gets a new small file and delete file per sync wants compaction; [OLake Fusion](/docs/fusion/getting-started/overview/) does this for the catalogs OLake Go writes to, and Spark's `rewrite_data_files` works through the same Polaris endpoint.
 - **Binlog disk.** Seven days of binlog on a busy server can be tens of gigabytes. Size the volume for it, or shorten retention once the job runs reliably every hour.
 - **Credential rotation.** Polaris principals do not expire by default. Rotate the `olake` principal's secret on your own schedule; a rotated secret fails the next sync at the token exchange, before any data moves.
+
+- **Partitioning.** Large tables read faster when they are partitioned the way they are queried, for example by day of an event timestamp. Set the partition on each stream in the job; [Iceberg partitioning](/docs/writers/iceberg/partitioning/) has the options.
 
 ## Troubleshooting
 
@@ -357,9 +698,10 @@ Deeper reading on this site:
 
 - [MySQL to ClickHouse through the same Polaris catalog](/docs/integrations/mysql-to-clickhouse/)
 - [How to move data from MySQL to Apache Iceberg and query it](/blog/mysql-to-iceberg-query-engines/)
+- [MySQL to Iceberg tools compared](/compare/mysql-to-iceberg-tools/)
 - [Equality vs positional deletes vs deletion vectors](/blog/iceberg-delete-formats-cdc-equality-vs-positional-vs-deletion-vectors/)
 - [OLake Go ingestion benchmarks](/docs/benchmarks/ingestion/)
 
 <I.IntegrationJsonLd />
 
-<I.Cta title='Start with your own MySQL' body='The quickstart runs OLake UI with Docker Compose. Create the source, the Polaris destination and the job as above, and the first sync lands your tables as Iceberg in your own bucket.' />
+<I.Cta title='Start with your own MySQL' body='The quickstart runs OLake UI with Docker Compose. Create the source, the Iceberg destination and the job as above, and the first sync lands your tables as Iceberg in your own bucket.' />

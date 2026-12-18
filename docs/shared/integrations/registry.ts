@@ -35,6 +35,8 @@ import GlueSetup from './catalogs/glue/Setup.mdx'
 import GlueWriter from './catalogs/glue/Writer.mdx'
 import PolarisSetup from './catalogs/polaris/Setup.mdx'
 import PolarisWriter from './catalogs/polaris/Writer.mdx'
+import S3TablesSetup from './catalogs/s3tables/Setup.mdx'
+import S3TablesWriter from './catalogs/s3tables/Writer.mdx'
 
 import CreateJob from './jobs/CreateJob.mdx'
 
@@ -55,6 +57,7 @@ import SparkConnectAistor from './engines/spark/Connect-aistor.mdx'
 import RedshiftQueryGlue from './engines/redshift/Query-glue.mdx'
 import AthenaConnectGlue from './engines/athena/Connect-glue.mdx'
 import DuckdbConnectGlue from './engines/duckdb/Connect-glue.mdx'
+import DuckdbConnectS3Tables from './engines/duckdb/Connect-s3tables.mdx'
 import BiglakeSetup from './catalogs/biglake/Setup.mdx'
 import BiglakeWriter from './catalogs/biglake/Writer.mdx'
 import BigqueryQueryBiglake from './engines/bigquery/Query-biglake.mdx'
@@ -65,6 +68,16 @@ import UnityWriter from './catalogs/unity/Writer.mdx'
 import DatabricksQueryUnity from './engines/databricks/Query-unity.mdx'
 import DuckdbConnectUnity from './engines/duckdb/Connect-unity.mdx'
 import SparkConnectUnity from './engines/spark/Connect-unity.mdx'
+
+import LakekeeperQuick from './catalogs/lakekeeper/Quick.mdx'
+import NessieQuick from './catalogs/nessie/Quick.mdx'
+import HiveQuick from './catalogs/hive/Quick.mdx'
+import JdbcQuick from './catalogs/jdbc/Quick.mdx'
+import RestQuick from './catalogs/rest/Quick.mdx'
+import BiglakeQuick from './catalogs/biglake/Quick.mdx'
+import AistorQuick from './catalogs/aistor/Quick.mdx'
+import UnityQuick from './catalogs/unity/Quick.mdx'
+import HorizonQuick from './catalogs/horizon/Quick.mdx'
 
 export const PARTIALS = {
   'sources/postgres/prereqs': PostgresPrereqs,
@@ -97,6 +110,8 @@ export const PARTIALS = {
   'catalogs/glue/writer': GlueWriter,
   'catalogs/polaris/setup': PolarisSetup,
   'catalogs/polaris/writer': PolarisWriter,
+  'catalogs/s3tables/setup': S3TablesSetup,
+  'catalogs/s3tables/writer': S3TablesWriter,
   'jobs/create': CreateJob,
   'engines/snowflake/query-horizon': SnowflakeQueryHorizon,
   'engines/snowflake/query-glue': SnowflakeQueryGlue,
@@ -115,6 +130,7 @@ export const PARTIALS = {
   'engines/redshift/query-glue': RedshiftQueryGlue,
   'engines/athena/connect-glue': AthenaConnectGlue,
   'engines/duckdb/connect-glue': DuckdbConnectGlue,
+  'engines/duckdb/connect-s3tables': DuckdbConnectS3Tables,
   'catalogs/biglake/setup': BiglakeSetup,
   'catalogs/biglake/writer': BiglakeWriter,
   'engines/bigquery/query-biglake': BigqueryQueryBiglake,
@@ -124,7 +140,16 @@ export const PARTIALS = {
   'catalogs/unity/writer': UnityWriter,
   'engines/databricks/query-unity': DatabricksQueryUnity,
   'engines/duckdb/connect-unity': DuckdbConnectUnity,
-  'engines/spark/connect-unity': SparkConnectUnity
+  'engines/spark/connect-unity': SparkConnectUnity,
+  'catalogs/lakekeeper/quick': LakekeeperQuick,
+  'catalogs/nessie/quick': NessieQuick,
+  'catalogs/hive/quick': HiveQuick,
+  'catalogs/jdbc/quick': JdbcQuick,
+  'catalogs/rest/quick': RestQuick,
+  'catalogs/biglake/quick': BiglakeQuick,
+  'catalogs/aistor/quick': AistorQuick,
+  'catalogs/unity/quick': UnityQuick,
+  'catalogs/horizon/quick': HorizonQuick
 } satisfies Record<string, ComponentType<Record<string, unknown>>>
 
 export type PartialId = keyof typeof PARTIALS

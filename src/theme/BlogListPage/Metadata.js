@@ -151,14 +151,14 @@ function BlogMetadata(props) {
       {
         '@type': 'ListItem',
         position: 5,
-        url: 'https://olake.io/blog/how-to-set-up-mongodb-apache-iceberg/',
-        name: 'How to Set Up MongoDB Apache Iceberg Replication Guide'
+        url: 'https://olake.io/blog/postgres-cdc-to-apache-iceberg-without-spark/',
+        name: 'PostgreSQL CDC to Iceberg: Tools & Setup'
       },
       {
         '@type': 'ListItem',
         position: 6,
-        url: 'https://olake.io/blog/mysql-apache-iceberg-replication/',
-        name: 'MySQL to Apache Iceberg Replication | Modern Analytics Pipeline'
+        url: 'https://olake.io/blog/mysql-to-iceberg-query-engines/',
+        name: 'How To Move Data from MySQL to Apache Iceberg and Query It'
       }
     ]
   }

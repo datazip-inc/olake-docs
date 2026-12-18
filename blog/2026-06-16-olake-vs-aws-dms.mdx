@@ -1,8 +1,8 @@
 ---
 slug: olake-vs-aws-dms
-title: "AWS DMS vs OLake Go: Choosing the Right Tool for Your Iceberg Pipeline"
+title: "AWS DMS vs OLake Go: Database CDC to Iceberg"
 seo_title: "AWS DMS vs OLake Go: Database to Iceberg Pipelines"
-description: "Compare AWS DMS and OLake Go for database-to-Iceberg pipelines: setup, CDC, schema evolution, scaling, and cost, with benchmark numbers on over 4 billion rows."
+description: "AWS DMS vs OLake Go for database to Apache Iceberg pipelines: what DMS writes to S3, CDC limits, schema changes, cost, and when DMS is still the right call."
 tags: [olake, aws, cdc, iceberg, comparison, replication, alternatives]
 authors: [anshika]
 image: /img/blog/cover/aws-dms-vs-olake-cover.webp
@@ -11,9 +11,13 @@ import BlogCTA from '@site/src/components/BlogCTA';
 
 ![AWS DMS VS OLake Cover](/img/blog/cover/aws-dms-vs-olake-cover.webp)
 
-<TLDR>
+**Short answer.** Use AWS Database Migration Service (DMS) for a one-time move of a database into AWS, above all into RDS, Aurora or Redshift. For an always-on pipeline into Apache Iceberg, use OLake Go: DMS writes change files to S3 rather than Iceberg tables, so it needs another tool on top to apply the changes.
 
-AWS DMS is a database migration service with CDC layered on. OLake Go is a replication engine built for streaming change data into Apache Iceberg. In a published benchmark on just over 4 billion rows, OLake Go ran the full load about 4.6x faster, sustained CDC about 1.38x faster, and cost roughly 4.61x less on compute for the full refresh. Memory use was close to a tie. Choose DMS for a finite move into AWS; choose OLake Go for an always-on pipeline into open table formats.
+<TLDR title='Key takeaways'>
+
+- The DMS S3 target writes CSV (the default) or Parquet files, and each row carries an `I`, `U` or `D` operation flag ([S3 target](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html), checked Dec 2026). AWS's own [real-time Iceberg pattern](https://aws.amazon.com/blogs/database/real-time-iceberg-ingestion-with-aws-dms/) (checked Dec 2026) adds Kinesis and Flink on EMR to turn those changes into Iceberg tables.
+- OLake Go commits Iceberg snapshots itself, with updates and deletes applied, and evolves the table when the source schema changes.
+- In OLake's benchmark of PostgreSQL to Parquet on S3 (just over 4 billion rows), OLake Go ran the full load about 4.6x faster and CDC about 1.38x faster, at about 4.61x lower compute cost. Memory use was close to a tie.
 
 </TLDR>
 
@@ -51,10 +55,10 @@ The architecture is modular: a Core for state, concurrency and monitoring and pl
 | --- | --- | --- |
 | Primary design goal | One-time database migration to AWS | CDC replication into open lakehouse formats (Apache Iceberg) |
 | Setup for Postgres parallelism | Manual partition-boundary scripting, pglogical configuration | Full Refresh plus CDC sync mode, minimal config |
-| Full-load throughput | Baseline | Roughly **4.6x faster** in the published test |
-| CDC support | Supported, but one stalled table can block the whole source-to-target flow | Built for sustained CDC, around **1.38x faster** in the same test |
+| Full-load throughput (PostgreSQL to Parquet on S3) | Baseline | Roughly **4.6x faster** in the [published test](/docs/dmsvsolake/) |
+| CDC support | Supported, with limits by source, such as large text values cut at 32 KB by default and text columns dropped from tables without a primary key ([tested on DMS 3.6.1](/docs/runbooks/aws-dms/cdc-limitations-latency/)) | Built for sustained CDC, around **1.38x faster** in the same test |
 | Schema evolution | DDL changes can break the pipeline; fallback is a full reload | Automatic schema evolution at write time |
-| Output format | Oriented toward Amazon targets | Open Iceberg or Parquet, readable by any engine |
+| Output on S3 | CSV or Parquet change files with an `I`, `U` or `D` column; no Iceberg tables | Apache Iceberg tables with changes applied, or Parquet |
 | Compute cost | Baseline | About 4.61x cheaper on compute for the full refresh |
 | Licensing | Managed AWS service | Open source |
 | Destination targets | Many AWS targets, including databases (RDS, Aurora, Redshift), S3, DynamoDB | Object storage only (S3, ADLS, GCS) as Parquet or Iceberg; not a database target |
@@ -114,7 +118,7 @@ OLake Go writes to Apache Iceberg or Parquet, open formats that Spark, Trino, Fl
  
 But a benchmark is only useful if you know how it was run, so here's the setup:
  
-Both tools moved the same data using the same hardware: an Azure PostgreSQL source (32 vCores and 128 GB RAM) writing Parquet to AWS S3. The dataset was the standard NYC Taxi data, the `trips2` and `fhv_trips` tables, with a little over 4 billion rows in total. The full load test measured the time to move the full data set. Then the CDC test pushed 50 million change records across the two tables to see how each tool fared under sustained change. OLake Go ran in Full Refresh + CDC sync mode with 32 threads. DMS was running with 40 parallel tasks, and pglogical was to be enabled first.
+Both tools moved the same data using the same hardware: an Azure PostgreSQL source (32 vCores and 128 GB RAM) writing Parquet to AWS S3. The test measured plain Parquet, not Iceberg, because that is a target both tools write. The dataset was the standard NYC Taxi data, the `trips2` and `fhv_trips` tables, with a little over 4 billion rows in total. The full load test measured the time to move the full data set. Then the CDC test pushed 50 million change records across the two tables to see how each tool fared under sustained change. OLake Go ran in Full Refresh + CDC sync mode with 32 threads. DMS was running with 40 parallel tasks, and pglogical was to be enabled first.
  
 Benchmark results:
  
@@ -123,7 +127,6 @@ Benchmark results:
 - **Compute cost:** OLake Go was around 4.61x cheaper for the full refresh, and that difference only adds up the more frequently the job runs, as a daily sync repeats the difference week after week.
 One result can be stated simply rather than flowery. The memory was almost a tie. OLake Go averaged about 31.76 GB across the full 4 billion rows and DMS about 30 GB, close enough to call it a tie. The difference between the two tools is speed and cost, not memory consumption. This does not need to be taken on trust, as the setup and dataset are open. You can run it again against your own data. The full numbers, including how cost adds up over time, are on the [DMS vs OLake benchmark page](/docs/dmsvsolake/).
 
-One result can be stated simply rather than flowery. The memory was almost a tie. OLake Go averaged about 31.76 GB across the full 4 billion rows and DMS about 30 GB, close enough to call it a tie. The difference between the two tools is speed and cost, not memory consumption. This does not need to be taken on trust, as the setup and dataset are open. You can run it again against your own data. The full numbers, including how cost adds up over time, are on the [DMS vs OLake benchmark page](/docs/dmsvsolake/).
  
 ## When AWS DMS is still the right call
  
@@ -180,7 +183,7 @@ Here is the pattern worth remembering. Most teams that struggle with DMS are not
   {
     question: "Q3. Can AWS DMS replicate into Apache Iceberg?",
     answer: <div>
-      <p>It can, but not on its own. DMS points naturally at Amazon targets and needs extra tooling on top to feed Iceberg in near real time. OLake Go writes Iceberg or Parquet directly.</p>
+      <p>Not on its own. The DMS S3 target writes CSV or Parquet change files with an operation column, and AWS documents an Iceberg pattern that adds Kinesis and Flink on EMR to apply those changes. OLake Go writes Iceberg tables directly.</p>
     </div>
   },
   {
@@ -192,7 +195,7 @@ Here is the pattern worth remembering. Most teams that struggle with DMS are not
   {
     question: "Q5. Is OLake Go faster than AWS DMS?",
     answer: <div>
-      <p>In the published test, on the same hardware and dataset, OLake Go ran the full load about 4.6x faster and sustained CDC about 1.38x faster. Memory use was close to a tie.</p>
+      <p>In OLake's published test of PostgreSQL to Parquet on S3, on the same hardware and dataset, OLake Go ran the full load about 4.6x faster and sustained CDC about 1.38x faster. Memory use was close to a tie.</p>
     </div>
   },
   {

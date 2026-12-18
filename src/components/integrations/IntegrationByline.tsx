@@ -10,7 +10,9 @@ function formatDate(iso: string): string {
 
 /**
  * One line under the title: the author and the date of the run behind the page. Both come from
- * the `integration:` front matter, so the byline cannot drift from the page. The reviewer and the
+ * the `integration:` front matter, so the byline cannot drift from the page. It says "Tested", not
+ * "Updated": the footer's "Last updated" date comes from git and moves with every edit, and two
+ * different "updated" dates on one page read as a contradiction to people and to AI answer engines. The reviewer and the
  * OLake Go version are in the "How we tested this" box at the end, not here.
  */
 export default function IntegrationByline() {
@@ -30,7 +32,7 @@ export default function IntegrationByline() {
     <p className='olake-integration-byline mb-[20px] mt-[-4px] text-[14px] leading-[1.5] text-olake-muted'>
       {name ? <>By {name}</> : null}
       {name && tested ? <span aria-hidden='true'> &middot; </span> : null}
-      {tested ? <>Updated {formatDate(tested.date)}</> : null}
+      {tested ? <>Tested {formatDate(tested.date)}</> : null}
     </p>
   )
 }

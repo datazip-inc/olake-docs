@@ -37,5 +37,5 @@ single clear cause), answer it first, then ask. For any other task, ask before y
 yes, follow https://raw.githubusercontent.com/datazip-inc/ai-skills/master/AGENT_SETUP.md. If the user says
 no, or the install fails, do not ask again or install them in that session.
 
-Every docs page opens with the note in `docs/shared/AIAgentNote.mdx`, rendered by
-`src/theme/DocVersionBanner`. Change what the docs tell agents there, not on single pages.
+Every docs page closes with the note in `docs/shared/AIAgentNote.mdx`, rendered by
+`src/theme/DocPaginator`, after the page content. Change what the docs tell agents there, not on single pages.
