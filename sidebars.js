@@ -486,8 +486,27 @@ const runbooksSidebar = {
       items: [
         { type: 'doc', id: 'runbooks/kafka-connect/connector-class-not-found', label: 'Connector class not found' },
         { type: 'doc', id: 'runbooks/kafka-connect/task-failed-will-not-recover', label: 'Task failed, will not recover' },
-        { type: 'doc', id: 'runbooks/kafka-connect/s3-sink-no-files-small-files', label: 'S3 sink: no files or small files' }
+        { type: 'doc', id: 'runbooks/kafka-connect/s3-sink-no-files-small-files', label: 'S3 sink: no files or small files' },
+        { type: 'doc', id: 'runbooks/kafka-connect/converter-errors-schemas-enable-magic-byte', label: 'Converter errors' }
       ]
+    },
+    {
+      type: 'category',
+      label: 'Flink',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/flink/flink-cdc-version-conflicts', label: 'Flink CDC version conflicts' }]
+    },
+    {
+      type: 'category',
+      label: 'Airbyte',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/airbyte/docker-compose-to-abctl', label: 'Docker Compose to abctl' }]
+    },
+    {
+      type: 'category',
+      label: 'AWS DMS',
+      collapsed: false,
+      items: [{ type: 'doc', id: 'runbooks/aws-dms/cdc-limitations-latency', label: 'CDC limitations and latency' }]
     },
     {
       type: 'category',
