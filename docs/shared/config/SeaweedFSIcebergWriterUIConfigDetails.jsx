@@ -128,7 +128,7 @@ const FIELDS = [
     parameter: 'AWS Region',
     sample: 'us-east-1',
     description:
-      'Region sent with S3 requests. The connection test fails if this field is empty. By default, SeaweedFS accepts any value.',
+      'Region OLake Go uses to sign S3 requests to the SeaweedFS gateway. Any value works by default. If the gateway is started with `-s3.region`, use that region. The connection test fails if this field is empty.',
   },
   {
     id: 'catalog-name',
