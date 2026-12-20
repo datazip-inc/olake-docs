@@ -60,7 +60,7 @@ export const CATALOGS: Record<CatalogId, Catalog> = {
     hosting: 'managed',
     docsPath: '/docs/writers/iceberg/catalog/glue/',
     authTypes: ['IAM access key', 'IAM role'],
-    fitsWhen: 'Your data is on S3 and Athena, Redshift or EMR will read it.',
+    fitsWhen: 'Your data is on S3 and Athena, Redshift or EMR will read it. Glue compacts the tables once you turn its optimizer on.',
     logo: '/img/logo/glue.svg'
   },
   polaris: {

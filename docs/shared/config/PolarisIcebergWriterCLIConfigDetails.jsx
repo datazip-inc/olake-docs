@@ -167,12 +167,13 @@ function renderDescription(description) {
   });
 }
 
-export default function PolarisIcebergWriterCLIConfigDetails({ authType }) {
+export default function PolarisIcebergWriterCLIConfigDetails({ authType, headingLevel = 4 }) {
+  const Heading = `h${headingLevel}`;
   const visibleFields = getVisibleFields(authType);
 
   return (
     <>
-      <h4>Polaris Configuration Parameters</h4>
+      <Heading>Polaris Configuration Parameters</Heading>
 
       <table>
         <thead>

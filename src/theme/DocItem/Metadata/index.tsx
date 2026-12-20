@@ -7,6 +7,7 @@ import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import {useDoc, useDocsSidebar} from '@docusaurus/plugin-content-docs/client';
 import {useTitleFormatter} from '@site/src/lib/docusaurus';
 import JsonLd from '@site/src/components/JsonLd';
+import {PEOPLE} from '@site/src/data/integrations';
 import {describeDocTitle, getSeoTitle, stripSiteSuffix} from '../../seo/helpers';
 
 type Props = WrapperProps<typeof MetadataType>;
@@ -25,7 +26,8 @@ type Props = WrapperProps<typeof MetadataType>;
  *
  * Also emits a TechArticle JSON-LD block for the main docs (/docs/...). Every field is something
  * the page shows: the title, the description (front matter, else the first paragraph) and the
- * "Last updated" date. The docs home (docs/intro.mdx) carries its own structured data and is skipped.
+ * "Last updated" date, plus the author when the page sets `author:` front matter and shows it with
+ * <I.DocByline />. The docs home (docs/intro.mdx) carries its own structured data and is skipped.
  */
 export default function MetadataWrapper(props: Props): ReactNode {
   const {metadata, frontMatter, assets} = useDoc();
@@ -39,6 +41,8 @@ export default function MetadataWrapper(props: Props): ReactNode {
     seoTitle ?? describeDocTitle(stripSiteSuffix(title), permalink, sidebar?.items as never)
   );
 
+  const authorId = (frontMatter as {author?: unknown}).author;
+  const author = typeof authorId === 'string' ? PEOPLE[authorId] : undefined;
   const emitTechArticle = permalink.startsWith('/docs/') && permalink !== '/docs/';
   // Trailing slash, like the canonical (the site is built with trailingSlash: true).
   const pageUrl = `${siteConfig.url}${permalink.replace(/\/?$/, '/')}`;
@@ -48,6 +52,17 @@ export default function MetadataWrapper(props: Props): ReactNode {
     headline: title,
     ...(description ? {description} : {}),
     ...(lastUpdatedAt ? {dateModified: new Date(lastUpdatedAt).toISOString()} : {}),
+    ...(author
+      ? {
+          author: {
+            '@type': 'Person',
+            name: author.name,
+            jobTitle: author.title,
+            ...(author.page ? {url: `${siteConfig.url}${author.page}`} : {}),
+            ...(author.linkedin ? {sameAs: [`https://www.linkedin.com/in/${author.linkedin}/`]} : {}),
+          },
+        }
+      : {}),
     mainEntityOfPage: {'@type': 'WebPage', '@id': pageUrl},
     url: pageUrl,
     inLanguage: 'en',

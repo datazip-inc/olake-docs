@@ -1,20 +1,36 @@
 ---
 slug: amazon-s3-data-lake-guide
 title: "Amazon S3 Data Lake: Architecture, Setup, and Best Practices"
-description: "Learn how to build an Amazon S3 data lake, explore its architecture, AWS Glue integration, data ingestion, security, storage optimization, and real-world use cases."
+seo_title: "Amazon S3 Data Lake: Architecture, Options and Costs"
+description: "Is S3 a data lake? Not alone. How to build one on AWS: architecture, Parquet vs Iceberg vs S3 Tables, dated AWS prices, CDC ingestion and upkeep."
 date: 2026-11-30
-authors: [anshika]
+authors: [anshika, priyansh]
 tags: [s3, aws, lake, iceberg, cdc, glue, data-architecture, olake]
 image: /img/blog/cover/amazon-s3-data-lake-architecture-cover.webp
 ---
 
 import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/amazon-s3-data-lake.json';
 
 ![Amazon S3 Data Lake: Architecture, Setup, and Best Practices cover](/img/blog/cover/amazon-s3-data-lake-architecture-cover.webp)
 
 If you ask a room of data engineers where their company stores its analytical data, most of them will say "S3, mostly" in some variation. Amazon S3 was not designed as an analytics system, but it has become the default place to land data on AWS because it is cheap, durable and can hold almost anything without capacity planning. The catch is that a bucket full of files doesn't answer questions all by itself, and turning one into a working data lake takes a few more pieces.
 
 This guide covers those pieces, from the architecture and core AWS services to ingestion, processing, querying, and the problems teams tend to hit once the lake grows. To make it concrete, it walks through one example: an online retailer moving its PostgreSQL orders data and website clickstream to S3 so analysts can query them in one place.
+
+<TLDR title='Key takeaways'>
+
+Is Amazon S3 a data lake? Not on its own. S3 is the storage. A data lake is S3 plus a table format, a catalog that lists the tables, a query engine and access rules.
+
+- **Four common ways to store the tables:** raw Parquet files, Apache Iceberg tables in a normal bucket, Amazon S3 Tables, with Glue plus Athena as the toolchain on top of any of them.
+- **Storage list prices:** S3 Standard is $0.023 per GB a month and S3 Tables $0.0265 for the first 50 TB in US East (N. Virginia), about 15% more for S3 Tables, which adds monitoring and compaction meters (checked Nov 2026).
+- **Table upkeep:** Glue compaction for Iceberg is off by default for new tables. S3 Tables runs compaction, snapshot management and unreferenced file removal by default.
+- **Database data:** AWS Database Migration Service (DMS) writes CSV or Parquet files, but Iceberg is not a DMS target. A CDC tool such as OLake Go (open source) loads databases straight into Iceberg tables on S3.
+- **Querying:** Athena reads Parquet and Iceberg on S3 at $5 per TB scanned, so columnar files and partitions keep the bill down.
+
+</TLDR>
+
+Every AWS price and fact in this guide links the AWS page it comes from. Prices were read on November 27, 2026, and the AWS limits on December 20, 2026. We did not build each option ourselves, so the comparisons are a read of AWS's documents, not a lab test. Last reviewed December 2026.
 
 ## What Is an Amazon S3 Data Lake?
 
@@ -23,6 +39,16 @@ An Amazon S3 data lake is a centralized repository that uses S3 buckets to store
 That last point is the difference between a data lake and a traditional data warehouse. A warehouse expects data to be modeled and loaded into its own storage before anyone can query it. A data lake stores data first and applies structure when it is read or when a pipeline promotes it to a cleaner zone. S3 fits this model nicely as storage and compute are completely separate so the same files can be read by Amazon Athena in the morning, an Apache Spark job on Amazon EMR in the afternoon and a machine learning pipeline overnight.
 
 S3 also has a few properties that are more important for analytics than they seem at first. Objects are designed to achieve 11 nines durability, every read after a successful write returns the latest data with strong read-after-write consistency, and a single bucket can store an effectively unlimited number of objects. That's why most lakehouse tools on AWS, including Apache Iceberg tables, consider S3 as their foundation for storage.
+
+### Is S3 a Data Lake on Its Own?
+
+No. The [AWS S3 user guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) describes S3 as object storage, where each object is a file plus its metadata. AWS [defines a data lake](https://aws.amazon.com/what-is/data-lake/) as a centralized repository for structured and unstructured data at any scale, and its own data lake pages put Lake Formation, Athena, Glue and Amazon EMR on top of the bucket. Starburst put it bluntly in a [2018 post](https://www.starburst.io/blog/aws-s3/): "By itself, Amazon S3 is not a data lake."
+
+The gap that matters most is atomic change. The same S3 user guide says [updates to a single key are atomic](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel) and that there is no way to update several keys at once (checked Nov 2026). A job that rewrites ten files is ten steps, so a reader can catch it halfway. Table formats such as Apache Iceberg fix this by tracking which files make up a table at each moment.
+
+![S3 only stores files; a data lake adds a table format, catalog and query engine on top](/img/blog/2026/10/amazon-s3-data-lake-layers.webp)
+
+AWS has also retired its S3 data lake whitepaper: the old link now opens the [Lake Formation guide](https://docs.aws.amazon.com/lake-formation/latest/dg/what-is-lake-formation.html) (checked Nov 2026). Older guides that describe a lake as folders of files predate Iceberg and S3 Tables.
 
 ## How Does an Amazon S3 Data Lake Work?
 
@@ -90,12 +116,74 @@ Zones are only half of the storage story, S3 storage classes determine the cost 
 
 Be careful when working with cold storage classes: Iceberg tables assume they can read their files at any time. It is better to archive old raw files or tables that have been fully retired, rather than moving data files to S3 Glacier Flexible Retrieval or Deep Archive under an active table, which can break queries.
 
+## Four Ways to Store Tables in an Amazon S3 Data Lake
+
+The zones say how far data has been processed. The storage option says what form the tables take and who keeps them healthy. On AWS there are four common choices.
+
+| Option | What sits in S3 | Who does table upkeep | Pick it when | Watch out for |
+| --- | --- | --- | --- | --- |
+| 1. Raw Parquet files | Parquet files in folders | You | Data is mostly appended and one team owns it | No all-or-nothing updates, and small files pile up |
+| 2. Iceberg in a normal bucket | Iceberg tables in a general purpose bucket | You, or Glue once you turn its optimizers on | You want open tables and full control of cost | Glue compaction is off by default for new tables |
+| 3. S3 Tables | Iceberg tables in a table bucket | AWS, on by default | You want the least upkeep and are fine staying on AWS | Higher storage rate, extra meters, less tuning |
+| 4. Glue plus Athena | Works with options 1 to 3 | Not a storage choice | You want serverless loading and SQL with no cluster | Costs follow query and job habits |
+
+### Option 1: Raw Parquet Files with Athena
+
+This is the classic S3 lake. Parquet files land in folders, the Glue Data Catalog points at them, and [Athena](https://aws.amazon.com/athena/pricing/) queries them at $5 per TB scanned in US East (Ohio), with a 10 MB minimum per query (checked Nov 2026). AWS's own example shows why the file format matters: a one-column query on a 3 TB uncompressed text table costs $15, and the same data as compressed Parquet scans 0.25 TB for $1.25, a gap of 12 times.
+
+It is the simplest to start, and nothing runs in the background. The weakness is change. Databricks lists [no support for transactions](https://www.databricks.com/discover/data-lakes) as a classic gap of plain data lakes, and without a table layer the number of small files grows with every load.
+
+### Option 2: Iceberg Tables in a Normal S3 Bucket
+
+The files stay in a general purpose bucket and an Iceberg layer sits on top, with the Glue Data Catalog as the table list. AWS recommends Iceberg's transactions for [frequent updates, deletions and the need for transactional consistency](https://aws.amazon.com/blogs/storage/build-a-managed-transactional-data-lake-with-amazon-s3-tables/). Athena can [read, time travel, write and run DDL](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg.html) on these tables, as long as they were created against the Glue catalog.
+
+The cost is upkeep. In Glue, [compaction is disabled by default](https://docs.aws.amazon.com/glue/latest/dg/enable-compaction.html) for new tables, so you switch it on per table with an IAM role, and snapshot retention and orphan file deletion are [separate optimizers](https://docs.aws.amazon.com/glue/latest/dg/table-optimizers.html). Glue compaction bills at [$0.44 per DPU-hour](https://aws.amazon.com/glue/pricing/), by the second with a 1-minute minimum (checked Nov 2026). Open-source tools such as [OLake Fusion](/docs/fusion/getting-started/overview/) can run compaction and snapshot expiry instead.
+
+### Option 3: S3 Tables
+
+S3 Tables keeps Iceberg tables in a [table bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables.html), a separate bucket type. AWS runs [compaction, snapshot management and unreferenced file removal](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance-overview.html) by default, and you can edit or turn each one off. AWS's [self-managed vs S3 Tables guide](https://docs.aws.amazon.com/prescriptive-guidance/latest/apache-iceberg-on-aws/apache-iceberg-on-aws-self-managed-vs-s3-tables.html) claims up to 10 times the transactions per second of Iceberg tables in a general purpose bucket (checked Dec 2026).
+
+![Iceberg in a normal bucket needs Glue compaction switched on; S3 Tables maintenance is on by default](/img/blog/2026/10/amazon-s3-data-lake-upkeep.webp)
+
+The trade-offs are cost and control. Storage costs more per GB and adds meters for monitoring, compaction and requests. The same AWS guide limits table buckets to S3 Standard and S3 Intelligent-Tiering, and says moving tables between the two options later takes re-cataloging and data movement. Table and column names must be all lowercase, or the tables [will not show up in Athena](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html). We found no neutral source showing S3 Tables is cheaper or faster overall than running Iceberg yourself, so test on your own data.
+
+### Option 4: Glue Plus Athena as the Toolchain
+
+Glue and Athena are named together so often that they read as one product. Glue runs ETL jobs, crawls files and keeps the Data Catalog; Athena queries data where it sits in S3. Together they give a lake with no servers of your own, billed per DPU-hour for Glue and per TB scanned for Athena. Costs follow habits: a query that scans everything, or a Glue job left at the default of 10 DPUs, pushes the bill up.
+
+## Amazon S3 Data Lake Costs
+
+These are AWS's list prices (checked Nov 2026), in US East (N. Virginia) or US West (Oregon) unless noted. Prices change and vary by Region, so confirm on AWS's page before you decide.
+
+| Item | Rate | Source |
+| --- | --- | --- |
+| S3 Standard storage, first 50 TB | $0.023 per GB a month | [S3 pricing](https://aws.amazon.com/s3/pricing/) |
+| S3 Tables storage, first 50 TB | $0.0265 per GB a month | S3 pricing, Tables tab |
+| S3 requests: PUT, POST, LIST and GET | $0.005 and $0.0004 per 1,000 | S3 pricing |
+| S3 Tables monitoring | $0.025 per 1,000 objects a month | S3 pricing, Tables tab |
+| S3 Tables compaction (binpack) | $0.002 per 1,000 objects plus $0.005 per GB processed | S3 pricing, Tables tab |
+| Athena SQL queries (US East, Ohio) | $5 per TB scanned | [Athena pricing](https://aws.amazon.com/athena/pricing/) |
+| Glue ETL jobs (US East, Ohio) | $0.44 per DPU-hour, or $0.308 on Glue 6.0 and above | [Glue pricing](https://aws.amazon.com/glue/pricing/) |
+| Glue Data Catalog | First 1 million objects free, then $1.00 per 100,000 a month | Glue pricing |
+| Lake Formation permissions | No separate charge | [Lake Formation pricing](https://aws.amazon.com/lake-formation/pricing/) |
+
+One TB is 1,024 GB. In S3 Standard that is $23.55 a month of storage, and in S3 Tables $27.14, about 15% more. AWS's own worked example for a 1 TB S3 Tables table in Oregon, with requests, monitoring and compaction, comes to $28.54 a month on the [S3 pricing page](https://aws.amazon.com/s3/pricing/) (checked Nov 2026). For a normal bucket, the Glue compaction bill depends on how much data you rewrite, so start with one table and read the first month's bill.
+
 ## Data Ingestion into Amazon S3 Data Lakes
 
 Usually most of the engineering time is spent on ingestion, since each source behaves differently. Databases change all the time and need their updates and deletes captured, event streams never end, and SaaS tools have their own APIs and rate limits.
 
-Change data capture is the norm for operational databases. Instead of exporting full tables every night, CDC reads the database's transaction log (PostgreSQL write-ahead log or MySQL binlog, for example) and ships each change as it happens. AWS DMS can do this and write CSV or Parquet files into S3, but you still need a separate merge step to turn those files into tables that reflect the current state of each row. Open-source tools such as [OLake Go](/docs/) take a more direct approach, replicating PostgreSQL, MySQL, MongoDB, Oracle and other sources directly into Apache Iceberg tables on S3, with a full initial load followed by CDC. This way, the orders table in the lake stays close to the source without a hand-written merge job.
+Change data capture is the norm for operational databases. Instead of exporting full tables every night, CDC reads the database's transaction log (PostgreSQL write-ahead log or MySQL binlog, for example) and ships each change as it happens. AWS DMS can do this and write CSV or Parquet files into S3, but you still need a separate merge step to turn those files into tables that reflect the current state of each row. Open-source tools such as [OLake Go](/docs/) take a more direct approach, replicating PostgreSQL, MySQL, MongoDB, Oracle and other sources directly into Apache Iceberg tables on S3, with a full initial load followed by CDC. This way, the orders table in the lake stays close to the source without a hand-written merge job. The [database to Iceberg on Amazon S3 guide](/docs/integrations/database-to-iceberg-on-s3/) compares the AWS routes and walks through the setup with Glue or S3 Tables.
 
+The main routes for database data differ most on whether they capture changes and on what lands in the bucket:
+
+| Route | What it does | Limits to know |
+| --- | --- | --- |
+| AWS DMS to S3 | Copies databases to S3 as [CSV (the default) or Parquet](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html), including ongoing changes | Iceberg is [not a DMS target](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.Targets.html), so a [Glue job merges the files](https://aws.amazon.com/blogs/big-data/modernize-your-legacy-databases-with-aws-data-lakes-part-2-build-a-data-lake-using-aws-dms-data-on-apache-iceberg/) into Iceberg |
+| AWS DMS to Kinesis, then Firehose | Firehose applies inserts, updates and deletes to Iceberg v2 tables, as in AWS's [United Airlines post](https://aws.amazon.com/blogs/architecture/how-united-airlines-streams-database-changes-to-apache-iceberg-with-amazon-data-firehose/) (November 2026) | Four services to run: DMS, Kinesis Data Streams, Firehose and a Lambda transform |
+| Glue ETL jobs | Spark jobs that read databases over JDBC and write Parquet or Iceberg | [Job bookmarks](https://docs.aws.amazon.com/glue/latest/dg/monitor-continuations.html) find new rows by an increasing key, not updates or deletes |
+| Glue zero-ETL | Managed copy, $1.50 per GB ingested for application sources per the [Glue price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSGlue/current/us-east-2/index.json) (checked Nov 2026) | For self-managed databases, [the only target is Redshift](https://docs.aws.amazon.com/glue/latest/dg/zero-etl-using.html) |
+| OLake Go | One process: full load, then CDC from PostgreSQL, MySQL, MariaDB, MongoDB and SQL Server into Iceberg | Freshness is a schedule, not a stream |
 For streaming data like clickstream events, Amazon Kinesis Data Streams or Amazon MSK gather the events and Amazon Data Firehose can buffer them and deliver to S3, including directly into Iceberg tables. For SaaS applications, Amazon AppFlow pulls data from tools like Salesforce to S3 on a schedule. For batch exports, partners can drop files into an S3 bucket through AWS Transfer Family, where a Glue job or Lambda function picks them up.
 
 Whatever the tool, two decisions pay dividends early: The first is to write in a columnar format, preferably Parquet within an Iceberg table, as opposed to raw CSV or JSON. Secondly, keep files reasonably large, as thousands of tiny files from a streaming pipeline will slow down every query that touches them.
@@ -158,12 +246,43 @@ Even the best-laid S3 data lakes have a familiar set of problems, and most of th
 - **Unforeseen expenses.** Storage is cheap, but request charges, data scanned by Athena, cross-region transfer and forgotten snapshots are not always obvious. Athena workgroup limits, lifecycle rules and S3 Storage Lens dashboards can help catch these before the monthly bill does.
 - **Access sprawl.** Permissions usually start with a few IAM policies and become a mess no one can audit. It's much easier to get table and column access into Lake Formation up front than to untangle it after a security review.
 
+## Which Option Should You Pick?
+
+| If this describes you | Start with | Why |
+| --- | --- | --- |
+| Mostly appended logs or files, small team, tight budget | Option 1: raw Parquet with Athena | Least to run, and you pay only when you query |
+| You need updates and deletes, and want open tables you control | Option 2: Iceberg in a normal bucket | Open format, and you set the compaction schedule |
+| You want Iceberg with the least upkeep and are fine staying on AWS | Option 3: S3 Tables | AWS runs maintenance by default |
+| You need database changes landing as Iceberg tables on S3 | OLake Go (free, [Apache 2.0](https://github.com/datazip-inc/olake-go/blob/master/LICENCE)) into option 2 or 3 | Full load, then change capture, written to your bucket |
+| You want no servers to manage | Option 4 on top of any of the above | Glue loads, Athena queries |
+| You mainly need dashboards for SQL users | A warehouse first | See [data warehouse vs lakehouse](/blog/data-warehouse-vs-lakehouse/) |
+
+Two rules of thumb, which are our read of the facts above. If you cannot name who will switch on and watch compaction, lean toward S3 Tables. If your data never changes after it lands, you may not need Iceberg at all.
+
+A lake is sometimes the wrong answer. For dashboards for a small team that writes SQL, a warehouse such as Redshift may be less work, and Azure notes it is common for a large organisation to run [both a lake and a warehouse](https://azure.microsoft.com/en-us/resources/cloud-computing-dictionary/what-is-a-data-lake). Data transfer is the other check: in an April 2026 Hacker News thread, [one commenter](https://news.ycombinator.com/item?id=47700966) summed up S3 against Cloudflare R2 as "S3 if you're already in the AWS ecosystem. R2 if egress costs are killing you."
+
 ## Conclusion
 
 A good place to start is with Amazon S3 as it decouples storage from compute, scales without any planning, and is compatible with almost all the analytics engines available today. But that's the easy part, the storage. The value of an S3 data lake is in all of the things around it: well-defined zone layout, shared catalog, centralized permission management, open table formats such as Apache Iceberg, and ongoing maintenance to keep tables performant as they scale.
 
 For the retailer in this guide, the orders data and clickstream events land in one place, queryable from Athena, Redshift, or Spark, without separate copies for each team. It's the same pattern on a much larger scale, provided you consider ingestion and table maintenance as ongoing work, not a one-time setup.
 
-If you are building on Apache Iceberg, OLake does both of those jobs. [OLake Go](/docs/) CDC replicates databases such as PostgreSQL, MySQL, and MongoDB to Iceberg tables on S3. [OLake Fusion](/docs/fusion/getting-started/overview) keeps those tables healthy with compaction, delete-file cleanup, and metadata trimming.
+If you are building on Apache Iceberg, OLake does both of those jobs. [OLake Go](/docs/) CDC replicates databases such as PostgreSQL, MySQL, and MongoDB to Iceberg tables on S3. [OLake Fusion](/docs/fusion/getting-started/overview) keeps those tables healthy with compaction, delete-file cleanup, and metadata trimming. For wider tool lists, see [best data lake tools](/compare/best-data-lake-tools/) and [data lake vs data lakehouse](/blog/data-lake-vs-data-lakehouse-modern-stack/).
+
+<Quiz {...quiz} />
+
+## FAQs
+
+<Faq showHeading={false} data={[
+{question:"Q1. Is Amazon S3 a data lake?", answer:"Not by itself. S3 is object storage, and AWS describes a data lake as S3 plus services such as Lake Formation, Athena, Glue and Amazon EMR. A lake needs a table format, a catalog, a query engine and access rules on top of the bucket."},
+{question:"Q2. Is S3 just blob storage?", answer:"Yes. S3 stores objects, each a file plus its metadata, and updates one key at a time. It has no tables, schemas or SQL of its own, which is why a data lake adds Apache Iceberg or Parquet, the Glue Data Catalog and an engine such as Athena."},
+{question:"Q3. Why use S3 instead of a database for analytics?", answer:"S3 separates storage from compute, so many engines can read the same files and you pay for compute only while a query runs. S3 Standard lists at $0.023 per GB a month (checked Nov 2026). An operational database stays the right place for transactions; the lake holds a copy for analytics."},
+{question:"Q4. What do I need besides S3 to build a data lake?", answer:"Three more layers: a table format such as Apache Iceberg, a catalog such as the Glue Data Catalog, and a query engine such as Athena or Spark. You will also want access rules, which Lake Formation provides, and a way to load data in."},
+{question:"Q5. How much does an S3 data lake cost?", answer:"It depends on how much you store and scan. AWS lists S3 Standard at $0.023 per GB a month and S3 Tables at $0.0265 for the first 50 TB in US East (N. Virginia), plus $5 per TB scanned in Athena (checked Nov 2026). Region and usage change the total, so check AWS's pages."},
+{question:"Q6. Should I use S3 Tables or Iceberg in a normal bucket?", answer:"Pick S3 Tables if you want AWS to run compaction and cleanup and accept the higher storage rate, extra meters and the limit to S3 Standard and Intelligent-Tiering. Pick a normal bucket for more control, and turn on Glue's optimizers or run a tool such as OLake Fusion. Moving between them later takes re-cataloging and data movement."},
+{question:"Q7. Do I need AWS Glue to build an S3 data lake?", answer:"No, but it is the common choice. Spark on EMR or other engines can do the processing. Glue gives you a serverless ETL engine and the Data Catalog, which Athena and S3 Tables integrate with."},
+{question:"Q8. Can I get database changes into an S3 data lake?", answer:"Yes. AWS DMS writes ongoing changes to S3 as files, though Iceberg is not a DMS target, so a Glue job or Firehose step turns them into tables. Glue zero-ETL for self-managed databases only targets Redshift. OLake Go does a full load and then change capture straight into Iceberg on your bucket."},
+{question:"Q9. Should I build a data lake or use a data warehouse on AWS?", answer:"It depends on your data and who uses it. Lakes suit raw, varied data and open formats, while warehouses suit SQL dashboards with less setup. Many organisations run both."}
+]} />
 
 <BlogCTA />

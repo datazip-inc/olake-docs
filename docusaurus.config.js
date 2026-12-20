@@ -521,6 +521,8 @@ const config = {
           // One page per "X to Iceberg" question: the older setup posts were merged into the tested integration guides
           { to: '/docs/integrations/postgres-to-iceberg/', from: '/blog/how-to-set-up-postgres-apache-iceberg' },
           { to: '/docs/integrations/postgres-to-iceberg/?catalog=glue', from: '/blog/postgres-to-iceberg-using-glue' },
+          // The S3 data lake comparison was merged into the S3 data lake guide
+          { to: '/blog/amazon-s3-data-lake-guide/', from: '/compare/amazon-s3-data-lake' },
           { to: '/docs/integrations/mysql-to-iceberg/', from: '/blog/mysql-apache-iceberg-replication' },
           { to: '/docs/integrations/mongodb-to-iceberg/', from: '/blog/how-to-set-up-mongodb-apache-iceberg' },
           // The per-engine MySQL to Iceberg posts were merged into one post with an engine tab each
