@@ -233,6 +233,7 @@ const docSidebar = {
           label: 'Apache Iceberg',
           link: { type: 'doc', id: 'integrations/engines/iceberg' },
           items: [
+            { type: 'doc', id: 'integrations/aws/database-to-iceberg-on-s3', label: 'Iceberg on Amazon S3' },
             { type: 'doc', id: 'integrations/postgres-to-iceberg', label: 'Postgres to Iceberg' },
             { type: 'doc', id: 'integrations/mysql-to-iceberg', label: 'MySQL to Iceberg' },
             { type: 'doc', id: 'integrations/mongodb-to-iceberg', label: 'MongoDB to Iceberg' },

@@ -1,0 +1,250 @@
+---
+title: "Database to Iceberg on Amazon S3: Glue or S3 Tables"
+description: "Get Postgres, MySQL, MongoDB or SQL Server data into Apache Iceberg on Amazon S3: the AWS routes compared, and AWS Glue vs S3 Tables vs Polaris."
+sidebar_label: Iceberg on Amazon S3
+slug: /integrations/database-to-iceberg-on-s3
+image: /img/blog/cover/amazon-s3-data-lake-cover.webp
+keywords:
+  - database to iceberg on s3
+  - iceberg on s3
+  - s3 iceberg
+  - apache iceberg s3
+  - s3 tables iceberg
+  - s3 tables vs glue
+  - postgres to iceberg on s3
+  - mysql to iceberg on s3
+  - mongodb to iceberg on s3
+  - aws dms iceberg
+  - zero-etl iceberg
+---
+
+import * as I from '@site/src/components/integrations'
+
+**Short answer.** AWS has no single service that copies a Postgres, MySQL, MongoDB or SQL Server database into Apache Iceberg tables in your own S3 bucket. Run a change data capture (CDC) tool that writes Iceberg directly, such as OLake Go (open source, Apache 2.0), and register the tables in AWS Glue, Amazon S3 Tables or a REST catalog like Apache Polaris. Pick Glue for the widest set of AWS readers, S3 Tables if you want AWS to run compaction for you, and Polaris if engines outside AWS should share one open catalog.
+
+**The steps:**
+
+1. [Prepare the database for CDC](#step-1-prepare-the-database-for-cdc): logical replication on Postgres, the binary log on MySQL, a replica set on MongoDB.
+2. [Create the catalog and the bucket](#step-2-create-the-catalog-and-the-bucket): an S3 bucket for Glue, a table bucket for S3 Tables, or a Polaris server.
+3. [Connect the database to OLake Go](#step-3-connect-the-database-to-olake-go) with CDC turned on.
+4. [Configure the Iceberg destination](#step-4-configure-the-iceberg-destination) for that catalog.
+5. [Create the job with Athena as a target query engine](#step-5-create-the-job-and-run-the-first-sync), then run the first sync.
+6. [Query the tables from Athena](#step-6-query-the-tables-from-athena), Redshift or Spark on Amazon EMR.
+
+<TLDR title='Key takeaways'>
+
+- One OLake Go process reads the database's change log and commits Iceberg tables to S3, with no AWS Database Migration Service (DMS), Kafka or Spark job in between.
+- AWS Glue keeps the tables in your own bucket, is read natively by Athena, Redshift and EMR, and compacts them once you turn its optimizer on; S3 Tables runs compaction and cleanup by default at a higher storage rate.
+- The Glue path ran end to end in our nine [Redshift guides](/docs/integrations/redshift/): a Postgres 16 first sync of 48 rows took 19 seconds, and Athena returned the same rows as Redshift.
+
+</TLDR>
+
+_Last reviewed December 2026._
+
+## Ways to get database data into Iceberg on S3
+
+AWS offers several routes, and most take more than one service. The table below lists what each route needs and where the data ends up. Every AWS claim links the page it comes from (checked Dec 2026).
+
+| Route | What you run | Sources | Where the tables land |
+| --- | --- | --- | --- |
+| OLake Go | One OLake Go process (Docker, or the [OLake UI](/docs/install/olake-ui/)) | Postgres, MySQL, MariaDB, MongoDB and SQL Server with CDC; Oracle and DB2 incrementally | Your S3 bucket with Glue or Polaris, or a table bucket with S3 Tables |
+| AWS DMS, then a Glue job | A DMS task (see our [DMS CDC limits runbook](/docs/runbooks/aws-dms/cdc-limitations-latency/)) that writes [CSV or Parquet files to S3](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html), then a [Glue job that merges them into Iceberg](https://aws.amazon.com/blogs/big-data/modernize-your-legacy-databases-with-aws-data-lakes-part-2-build-a-data-lake-using-aws-dms-data-on-apache-iceberg/) | The databases DMS reads | Your S3 bucket with Glue. Iceberg is not on the [DMS target list](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.Targets.html) |
+| AWS DMS to Kinesis, then Flink | DMS, Amazon Kinesis Data Streams and a Flink job on EMR, as in AWS's [June 2025 post](https://aws.amazon.com/blogs/database/real-time-iceberg-ingestion-with-aws-dms) | The databases DMS reads | Your S3 bucket with Glue |
+| Glue ETL jobs | Spark jobs that read the database over JDBC on a schedule and write Iceberg | Databases with a JDBC driver | Your S3 bucket with Glue. New rows are found by [job bookmarks](https://docs.aws.amazon.com/glue/latest/dg/monitor-continuations.html) on an increasing key, and the page does not describe catching updates or deletes |
+| Aurora and RDS zero-ETL to SageMaker | A managed integration, no job of your own. AWS has announced it for [Aurora MySQL and RDS for MySQL](https://aws.amazon.com/about-aws/whats-new/2025/07/amazon-aurora-rds-mysql-integration-sagemaker) and [Aurora PostgreSQL](https://aws.amazon.com/about-aws/whats-new/2025/10/amazon-aurora-postgresql-zero-etl-integration-sagemaker) | Those three engines only | A Glue managed catalog [backed by Redshift managed storage](https://aws.amazon.com/blogs/big-data/aurora-postgresql-zero-etl-integration-with-amazon-sagemaker/), read as Iceberg tables, not files in your own bucket |
+| Glue zero-ETL from self-managed databases | A managed integration | Oracle, SQL Server, MySQL, PostgreSQL | Redshift only: [other targets are not supported](https://docs.aws.amazon.com/glue/latest/dg/zero-etl-using.html) for self-managed sources |
+| Debezium on Amazon MSK Connect | A Kafka cluster, Kafka Connect workers and the [Iceberg sink connector](https://iceberg.apache.org/docs/latest/kafka-connect/) | Every database Debezium reads | Your S3 bucket with Glue or another catalog |
+| Amazon Data Firehose | Nothing today: its database source was a preview that [ended on September 30, 2025](https://aws.amazon.com/blogs/aws/replicate-changes-from-databases-to-apache-iceberg-tables-using-amazon-data-firehose/) | None | Not available |
+
+The zero-ETL integrations are the closest AWS gets to one step, but they cover three engines and the data sits in Redshift managed storage. AWS's Aurora docs also say these integrations [do not support refresh or resync](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/zero-etl.creating-smlh.html). For any other database, or for tables in a bucket you own, the choice is between the multi-service pipelines and a tool that writes Iceberg itself.
+
+The [database to Iceberg without Kafka](/compare/database-to-iceberg-without-kafka/) comparison covers the tools outside AWS, such as Flink CDC, RisingWave, Estuary and Fivetran.
+
+## Which catalog: AWS Glue, S3 Tables or Polaris
+
+The catalog is the list of tables that every engine reads. On AWS the choice is mostly about who maintains the tables and which engines read them.
+
+| | AWS Glue | Amazon S3 Tables | Apache Polaris |
+| --- | --- | --- | --- |
+| Where the files live | Your general purpose S3 bucket | A table bucket that AWS manages | Your general purpose S3 bucket |
+| Compaction and snapshot cleanup | Glue compacts the tables once you turn on its compaction optimizer, which is [off by default](https://docs.aws.amazon.com/glue/latest/dg/enable-compaction.html) for each table; or [OLake Fusion](/docs/fusion/getting-started/overview/) | [On by default](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance-overview.html), run by AWS | Yours to run, with OLake Fusion or Spark |
+| Storage list price, US East (N. Virginia) | $0.023 per GB a month (S3 Standard) | $0.0265 per GB a month for the first 50 TB, plus monitoring and compaction meters | $0.023 per GB a month, plus the server Polaris runs on |
+| Athena reads it | Natively | Through the S3 Tables integration, [lowercase names only](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html) | Only through Glue catalog federation, read-only |
+| Redshift and EMR read it | Redshift through an external schema; Spark on EMR natively | Redshift through a Glue resource link; Spark on EMR from 7.5 | Partly, through Lake Formation catalog federation |
+| OLake Go run behind it | Ran end to end in nine guides (OLake Go v1.1.0, October 30, 2026) | Settings from OLake Go's destination reference, not a run | Ran end to end in six guides, on MinIO rather than S3 |
+
+Sources: prices from AWS's [S3 price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/us-east-1/index.json) and [S3 pricing page](https://aws.amazon.com/s3/pricing/) (checked Nov 2026); reader rows from each engine's page under Integrations, such as [Amazon Athena](/docs/integrations/athena/).
+
+- **Pick AWS Glue** when Athena, Redshift and EMR will all read the tables. Glue compacts them once you turn on its compaction optimizer, or OLake Fusion does. It is OLake Go's default catalog and the one our AWS runs used.
+- **Pick Amazon S3 Tables** when nobody owns table maintenance. Storage costs about 15% more per GB, and Athena only sees lowercase table names.
+- **Pick Apache Polaris** when Snowflake, Trino, DuckDB or ClickHouse read the tables as much as AWS engines do. You run the Polaris server yourself, on Amazon EKS or EC2.
+
+The [Amazon S3 data lake](/compare/amazon-s3-data-lake/) comparison prices a 1 TB table in each option, and the [catalog list](/docs/understanding/compatibility-catalogs/) has the other nine catalogs OLake Go writes to.
+
+## How it works
+
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 40}}}%%
+flowchart TB
+  DB[(Postgres, MySQL, MongoDB or SQL Server)]
+  O[OLake Go: Iceberg writer]
+  S[(S3 bucket or S3 table bucket)]
+  C[Catalog: AWS Glue, S3 Tables or Polaris]
+  R[Athena, Redshift, Spark on EMR, DuckDB]
+  DB -- "first sync: full copy in parallel chunks, then changes from the log" --> O
+  O -- "Parquet data files and delete files" --> S
+  O -- "one commit per sync" --> C
+  C -- "table metadata" --> R
+  S -- "data and delete files" --> R
+```
+
+The first sync records the position in the database's change log, then copies every selected table in parallel chunks. Each later sync replays the inserts, updates and deletes since that position. OLake Go commits every sync to the catalog as one Iceberg snapshot.
+
+An update retires the old row with a small delete file instead of rewriting the data file. Athena reads Iceberg v2 delete files but no v3 tables, so with Athena as a target query engine OLake Go never writes v3 deletion vectors. The [engine compatibility page](/docs/understanding/compatibility-engines/) lists what every engine reads.
+
+## What you need
+
+- **A source database** with CDC available: Postgres 12 or later, MySQL or MariaDB with the binary log in row format, MongoDB as a replica set, or SQL Server with CDC on. Amazon Relational Database Service (RDS), Aurora and databases on EC2 all work, and each guide below links its hosted setup.
+- **An AWS account** with an S3 bucket (Glue or Polaris) or a table bucket (S3 Tables) in the region where you query, and an IAM (Identity and Access Management) user or role for OLake Go.
+- **OLake UI** from the [Docker Compose install](/docs/install/olake-ui/), on a machine that reaches both the database and AWS.
+- **An Athena workgroup** with a query result location, or another engine that reads your catalog.
+
+## Step 1: Prepare the database for CDC
+
+Each database turns on its change log in its own way. Follow step 1 of the guide for your source, then come back here:
+
+- **Postgres:** `wal_level = logical`, a replication slot, a publication and a user with `REPLICATION`. See [Prepare Postgres for CDC](/docs/integrations/postgres-to-iceberg/#step-1-prepare-postgres-for-cdc), and the runbooks to [enable logical replication](/docs/runbooks/postgres/enable-logical-replication/) and fix a [slot filling the disk](/docs/runbooks/postgres/replication-slot-filling-disk/).
+- **MySQL and MariaDB:** the binary log on, in row format. See [Prepare MySQL for CDC](/docs/integrations/mysql-to-iceberg/#step-1-prepare-mysql-for-cdc), and the runbook on [binary log retention and error 1236](/docs/runbooks/mysql/binlog-retention-error-1236/).
+- **MongoDB:** a replica set (a single node is fine), so change streams are available. See [Prepare MongoDB for CDC](/docs/integrations/mongodb-to-iceberg/#step-1-prepare-mongodb-for-cdc).
+- **SQL Server:** CDC turned on for the database and each table. See [Prepare SQL Server for CDC](/docs/integrations/sql-server-to-iceberg/#step-1-prepare-sql-server-for-cdc), and the runbook for [empty change tables](/docs/runbooks/sql-server/enable-cdc-change-tables-empty/).
+- **Oracle and DB2** sync incrementally rather than with CDC. See the [Oracle to Iceberg guide](/docs/integrations/oracle-to-iceberg/).
+
+## Step 2: Create the catalog and the bucket
+
+Pick the catalog. Your choice carries over to the next steps on this page and to the source guides above.
+
+<Tabs groupId="catalog" queryString="catalog">
+<TabItem value="glue" label="AWS Glue" default>
+
+Create a general purpose S3 bucket in the region where Athena runs, and an IAM user or role for OLake Go with Glue and S3 permissions. The [Glue destination reference](/docs/writers/iceberg/catalog/glue/#2-aws-iam-permissions) has the exact policy. You do not create a Glue database: OLake Go creates one per job, named after the job, the source database and the schema.
+
+Plan for compaction from the first week. Glue compacts the tables itself once you turn on its [compaction optimizer](https://docs.aws.amazon.com/glue/latest/dg/enable-compaction.html) for each table, which is off by default. [OLake Fusion](/docs/fusion/getting-started/quickstart/) is the other option; the section on [keeping the tables fast](#keep-the-tables-fast) compares them.
+
+</TabItem>
+<TabItem value="s3tables" label="Amazon S3 Tables">
+
+<I.Partial id="catalogs/s3tables/setup" />
+
+</TabItem>
+<TabItem value="polaris" label="Apache Polaris">
+
+Run Polaris on Amazon EKS or EC2 next to a general purpose S3 bucket, and create a catalog whose storage location is that bucket. Give Polaris an IAM role it can assume, so it hands OLake Go and your engines short-lived credentials for the bucket. The [Polaris destination reference](/docs/writers/iceberg/catalog/rest/?rest-catalog=polaris) lists the principal and grants OLake Go needs.
+
+</TabItem>
+</Tabs>
+
+## Step 3: Connect the database to OLake Go
+
+In OLake UI, open **Sources**, click **Create Source**, pick your database and turn on CDC. Step 3 of each source guide shows the form with the values from its run: [Postgres](/docs/integrations/postgres-to-iceberg/#step-3-connect-postgres-to-olake-go), [MySQL](/docs/integrations/mysql-to-iceberg/#step-3-connect-mysql-to-olake-go), [MongoDB](/docs/integrations/mongodb-to-iceberg/#step-3-connect-mongodb-to-olake-go) and [SQL Server](/docs/integrations/sql-server-to-iceberg/#step-3-connect-sql-server-to-olake-go).
+
+## Step 4: Configure the Iceberg destination
+
+<Tabs groupId="catalog" queryString="catalog">
+<TabItem value="glue" label="AWS Glue" default>
+
+<I.Partial id="catalogs/glue/writer" />
+
+</TabItem>
+<TabItem value="s3tables" label="Amazon S3 Tables">
+
+<I.Partial id="catalogs/s3tables/writer" />
+
+</TabItem>
+<TabItem value="polaris" label="Apache Polaris">
+
+<I.Partial id="catalogs/polaris/writer" />
+
+</TabItem>
+</Tabs>
+
+## Step 5: Create the job and run the first sync
+
+<I.Partial id="jobs/create" engines="AWS Athena, plus any other engine that will read the tables" />
+
+In the [Postgres to Redshift run](/docs/integrations/postgres-to-redshift/#step-5-create-the-job-and-run-the-first-sync) on Glue, the first sync copied 48 rows in 19 seconds, container start included. The next sync replayed 7 inserts and 5 updates from the write-ahead log in 18 seconds.
+
+## Step 6: Query the tables from Athena
+
+<Tabs groupId="catalog" queryString="catalog">
+<TabItem value="glue" label="AWS Glue" default>
+
+<I.Partial id="engines/athena/connect-glue" schema="<job>_<database>_<schema>" />
+
+</TabItem>
+<TabItem value="s3tables" label="Amazon S3 Tables">
+
+Turn on the S3 Tables integration with AWS analytics services for the table bucket. The table bucket then shows up in Athena under the federated `s3tablescatalog` catalog, with the namespace OLake Go created as a database. Athena only sees tables whose table and column names are all lowercase, so keep source names lowercase.
+
+</TabItem>
+<TabItem value="polaris" label="Apache Polaris">
+
+Athena reaches Polaris only through Glue catalog federation, which is read-only, and AWS documents Snowflake and Databricks sources in the most detail. Test that path on one table before you rely on it. Spark, Trino and DuckDB read Polaris directly, as the [Postgres to Iceberg guide](/docs/integrations/postgres-to-iceberg/?catalog=polaris#step-6-query-the-tables-from-duckdb) shows.
+
+</TabItem>
+</Tabs>
+
+Redshift reads the same tables through an external schema, as in the [Redshift guides](/docs/integrations/redshift/), and Spark on [Amazon EMR](/docs/integrations/emr/) reads them through Glue.
+
+## Keep the tables fast
+
+Every sync adds a few small data files and delete files, and reads slow down as they pile up. Plan for compaction and snapshot cleanup from the start:
+
+- **AWS Glue:** turn on Glue's compaction optimizer for each table, or for the whole catalog. AWS says it [compacts positional and equality delete files](https://aws.amazon.com/about-aws/whats-new/2024/12/aws-glue-data-catalog-automatic-optimization-iceberg-tables) as well as small Parquet files. Snapshot retention and orphan file deletion are [separate optimizers](https://docs.aws.amazon.com/glue/latest/dg/table-optimizers.html) to turn on.
+- **Amazon S3 Tables:** AWS runs compaction, snapshot management and unreferenced file removal by default.
+- **OLake Fusion:** compacts tables and expires old snapshots on the schedule you set, from the same OLake UI, for [Glue, S3 Tables, Polaris and other catalogs](/docs/fusion/maintenance/catalogs/). Start with the [Fusion quickstart](/docs/fusion/getting-started/quickstart/), then the [types of compaction](/docs/fusion/compaction/types-of-compaction/) and [cleanup settings](/docs/fusion/cleanup/configuration/).
+
+If storage keeps growing after cleanup, the [expire snapshots and orphan files runbook](/docs/runbooks/iceberg/expire-snapshots-remove-orphan-files/) explains why.
+
+## When not to use this
+
+- **Your source is Aurora MySQL, RDS for MySQL or Aurora PostgreSQL, and Redshift managed storage is fine.** The AWS zero-ETL integration needs no tool of your own.
+- **You need sub-second changes.** OLake Go runs syncs on a schedule, so the tables are as fresh as the last sync.
+- **The data only ever gets appended.** Plain Parquet files on S3 are simpler, and OLake Go [writes those too](/docs/writers/parquet/config/).
+
+## Frequently asked questions
+
+<I.Faq
+  items={[
+    {
+      q: 'Can AWS DMS write Apache Iceberg tables to S3?',
+      a: 'No. Iceberg is not on the DMS target list (checked Dec 2026). DMS writes CSV or Parquet files to S3, and a second job, such as a Glue job or a Flink job on EMR, merges them into Iceberg. OLake Go writes the Iceberg tables directly, in one step.'
+    },
+    {
+      q: 'Is there a zero-ETL way to get Postgres or MySQL into Iceberg on AWS?',
+      a: 'For Aurora PostgreSQL, Aurora MySQL and RDS for MySQL, yes: the zero-ETL integration with Amazon SageMaker lands the data in a Glue managed catalog backed by Redshift managed storage, readable as Iceberg tables. For self-managed databases, Glue zero-ETL only targets Redshift. For files in your own bucket, or for MongoDB and SQL Server, use a CDC tool such as OLake Go.'
+    },
+    {
+      q: 'Should I use S3 Tables or AWS Glue for Iceberg?',
+      a: 'Use S3 Tables if you want AWS to run compaction and snapshot cleanup and can accept about 15% more per GB of storage plus extra meters. Use Glue if the tables should sit in your own bucket: Glue compacts them once you turn on its compaction optimizer for each table, or OLake Fusion can. OLake Go writes to both with the same job; only the destination changes.'
+    },
+    {
+      q: 'Can Athena query the tables OLake Go writes?',
+      a: 'Yes. Athena reads Glue natively and S3 Tables through its S3 Tables integration, which takes lowercase table names only. Athena reads Iceberg v2 equality and positional deletes but no v3 tables, so list Athena as a target query engine and OLake Go never writes deletion vectors.'
+    },
+    {
+      q: 'Do I need Kafka, Spark or EMR to load database changes into Iceberg on S3?',
+      a: 'No. OLake Go reads the change log and commits the Iceberg snapshot itself. Spark or EMR are useful later as readers, or for table maintenance, but not for loading.'
+    },
+    {
+      q: 'Who compacts the Iceberg tables on S3?',
+      a: 'With S3 Tables, AWS does by default. With Glue, Glue compacts the tables once you turn on its compaction optimizer for each table, which is off by default; OLake Fusion is the other option. With Polaris, run OLake Fusion or a Spark maintenance job.'
+    }
+  ]}
+/>
+
+## Related guides
+
+- [Postgres to Iceberg](/docs/integrations/postgres-to-iceberg/?catalog=glue), [MySQL to Iceberg](/docs/integrations/mysql-to-iceberg/?catalog=glue) and [MongoDB to Iceberg](/docs/integrations/mongodb-to-iceberg/?catalog=glue), with Glue and S3 Tables tabs at every step.
+- [AWS Glue](/docs/integrations/catalogs/glue/) and [Amazon S3 Tables](/docs/integrations/catalogs/s3tables/) catalog pages, with every engine that reads them.
+- [Amazon Athena](/docs/integrations/athena/) and [Amazon Redshift](/docs/integrations/redshift/) engine pages.
+- [OLake Fusion](/docs/fusion/getting-started/overview/) for compaction and snapshot expiry, and the [runbooks](/docs/runbooks/) for CDC and Iceberg errors.
