@@ -82,7 +82,8 @@ export const HOME_SEO = {
         '@context': 'https://schema.org',
         '@type': 'WebSite',
         url: `${SITE_URL}/`,
-        name: 'Open Source Iceberg Ingestion & Maintenance Platform',
+        name: 'OLake',
+        alternateName: ['OLake: Open Source Iceberg Ingestion & Maintenance', 'olake.io'],
         description:
           'Open-source platform to replicate databases into Apache Iceberg with OLake Go, and keep tables fast with OLake Fusion\'s automated compaction and maintenance.',
         publisher: { '@type': 'Organization', name: 'OLake' },

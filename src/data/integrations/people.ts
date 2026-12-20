@@ -47,6 +47,14 @@ export const PEOPLE: Record<string, Person> = {
     page: '/blog/authors/akshay/',
     linkedin: 'akshay-kumar-sharma-devvoyager'
   },
+  rohan: {
+    id: 'rohan',
+    name: 'Rohan Khameshra',
+    title: 'OLake maintainer',
+    avatar: '/img/authors/rohan.webp',
+    page: '/blog/authors/rohan/',
+    linkedin: 'rohan-khameshra'
+  },
   gauri: {
     id: 'gauri',
     name: 'Gauri',

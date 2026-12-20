@@ -3,6 +3,7 @@
  * with `import * as I from '@site/src/components/integrations'`.
  */
 export { default as IntegrationByline } from './IntegrationByline'
+export { default as DocByline } from './DocByline'
 export { default as HowWeTested } from './HowWeTested'
 export { CatalogStrip, DeleteFormatTable, CatalogName } from './CompatibilityStrip'
 export { default as CatalogTabs } from './CatalogTabs'
