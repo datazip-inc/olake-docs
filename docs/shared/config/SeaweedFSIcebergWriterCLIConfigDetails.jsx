@@ -99,15 +99,15 @@ const FIELDS = [
     authTypes: AUTH_WITH_KEYS,
     parameter: 'aws_access_key',
     required: true,
-    sample: 'XXX',
-    description: 'S3 access key configured in SeaweedFS.',
+    sample: '<ACCESS_KEY>',
+    description: 'S3 access key configured in SeaweedFS. Wrong keys pass the connection test but fail the sync.',
   },
   {
     id: 'aws-secret-key',
     authTypes: AUTH_WITH_KEYS,
     parameter: 'aws_secret_key',
     required: true,
-    sample: 'XXX',
+    sample: '<SECRET_KEY>',
     description: 'S3 secret key configured in SeaweedFS.',
   },
   {
@@ -116,7 +116,7 @@ const FIELDS = [
     parameter: 'aws_access_key',
     required: true,
     sample: 'XXX',
-    description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
+    description: 'Any value, for example `XXX`. The sync fails if it is empty.',
   },
   {
     id: 'aws-secret-key-none',
@@ -124,15 +124,16 @@ const FIELDS = [
     parameter: 'aws_secret_key',
     required: true,
     sample: 'XXX',
-    description: 'Enter any value. SeaweedFS accepts any key when it runs without S3 credentials.',
+    description: 'Any value, for example `XXX`. The sync fails if it is empty.',
   },
   {
     id: 'aws-region',
     authTypes: AUTH_COMMON,
     parameter: 'aws_region',
+    required: true,
     sample: 'us-east-1',
     description:
-      'Region OLake Go uses to sign S3 requests to the SeaweedFS gateway. Any value works by default. If the gateway is started with `-s3.region`, use that region. The connection check fails if it is not set.',
+      'Any value works, for example `us-east-1`. If SeaweedFS 4.58 or later runs with `-s3.region`, enter that region.',
   },
   {
     id: 'catalog-name',
