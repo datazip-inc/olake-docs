@@ -121,10 +121,16 @@ jobs:
       - name: Write _redirects and _headers, drop the redirect stubs
         run: node scripts/cloudflare/prepare-build.mjs build
 
-      # Saved for the IndexNow step after the deploy, which sends only the pages that differ from it.
-      - name: Save the sitemap that is live before this deploy
-        if: env.SITE_URL == 'https://olake.io'
-        run: curl -fsS --max-time 30 "https://olake.io/sitemap.xml?run=${GITHUB_RUN_ID}" -o previous-sitemap.xml || rm -f previous-sitemap.xml
+      # The receipt is the sitemap IndexNow last accepted, kept in the Actions cache. The IndexNow step
+      # compares the new sitemap with it, so pages from a failed submit are sent again on the next
+      # deploy. Without a receipt (the first run, or none used for 7 days) every page is sent once.
+      - name: Restore the IndexNow receipt
+        if: env.SITE_URL == 'https://olake.io' && github.ref == 'refs/heads/master'
+        uses: actions/cache/restore@v6
+        with:
+          path: indexnow-receipt.xml
+          key: indexnow-receipt-${{ github.run_id }}
+          restore-keys: indexnow-receipt-
       - name: Deploy
         id: deploy
         run: npx --yes wrangler@4.159.0 deploy
@@ -144,9 +150,18 @@ jobs:
       # are live. Runs whenever the deploy itself worked, even if the test above failed, since the
       # pages are live either way. A failure here never fails the deploy.
       - name: Tell IndexNow about new and changed pages
+        id: indexnow
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' && env.SITE_URL == 'https://olake.io' && github.ref == 'refs/heads/master' }}
         continue-on-error: true
-        run: INDEXNOW_KEY="$(cat static/indexnow-key.txt)" node scripts/indexnow-submit.mjs build/sitemap.xml previous-sitemap.xml ${{ inputs.indexnow_all && '--all' || '' }}
+        run: INDEXNOW_KEY="$(cat static/indexnow-key.txt)" node scripts/indexnow-submit.mjs build/sitemap.xml --receipt indexnow-receipt.xml ${{ inputs.indexnow_all && '--all' || '' }}
+
+      # The script updated the receipt only if IndexNow accepted every page; keep it for the next deploy.
+      - name: Save the IndexNow receipt
+        if: ${{ !cancelled() && steps.indexnow.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: indexnow-receipt.xml
+          key: indexnow-receipt-${{ github.run_id }}-${{ github.run_attempt }}
 
   start-ask-olake-index:
     name: Start the Ask OLake index run
