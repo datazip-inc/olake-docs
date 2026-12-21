@@ -99,7 +99,7 @@ const FIELDS = [
     authTypes: AUTH_WITH_KEYS,
     parameter: 'SeaweedFS Access Key',
     required: true,
-    sample: '<ACCESS_KEY>',
+    sample: 'XXX',
     description: 'S3 access key configured in SeaweedFS. Wrong keys pass the connection test but fail the sync.',
   },
   {
@@ -107,7 +107,7 @@ const FIELDS = [
     authTypes: AUTH_WITH_KEYS,
     parameter: 'SeaweedFS Secret Key',
     required: true,
-    sample: '<SECRET_KEY>',
+    sample: 'XXX',
     description: 'S3 secret key configured in SeaweedFS.',
   },
   {
