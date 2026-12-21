@@ -740,12 +740,12 @@ The project integrates with several third-party services and plugins to enhance 
 - **Configuration**: Script `scripts/indexnow-submit.mjs`, run by the "Deploy to Cloudflare" job in `.github/workflows/deploy.yml`
 - **How it works**:
   - Before the deploy, the job saves the sitemap that is live on olake.io
-  - After the deploy and its tests, the script compares the new sitemap with it and picks the pages that are new, removed, or have a new `lastmod` date
+  - After the deploy (even if its test fails, since the pages are live by then), the script compares the new sitemap with it and picks the pages that are new, removed, or have a new `lastmod` time
   - Submits them to the shared IndexNow endpoint (api.indexnow.org), which forwards them to all participating engines; HTTP 200 and 202 count as success, the status is logged, and a failure never fails the deploy. Runs only for the olake.io deploy from master
   - To send every page once, for example to clear a backlog, run the Deploy workflow by hand with **indexnow_all** checked
   - Try it without sending anything: `node scripts/indexnow-submit.mjs build/sitemap.xml previous-sitemap.xml --dry-run`
   - Helps get new content indexed faster than waiting for search engines to crawl naturally
-- **API Key**: Stored in `INDEXNOW_KEY` environment variable (also hardcoded as fallback); the key file is `static/indexnow-key.txt`, served at https://olake.io/indexnow-key.txt
+- **API Key**: The only copy is `static/indexnow-key.txt`, served at https://olake.io/indexnow-key.txt (public by design). The deploy job passes it to the script as `INDEXNOW_KEY`; a dry run needs no key
 
 ## 5. Content Management
 

@@ -131,7 +131,7 @@ const config = {
         gtag: undefined,
 
         sitemap: {
-          lastmod: 'date',
+          lastmod: 'datetime',
           // changefreq/priority are ignored by Google, so they are left at the plugin defaults.
           // The patterns must be prefixed with /** because tags, authors and archive pages live
           // under each blog instance (/blog/tags, /customer-stories/tags, /learn/tags, /compare/tags, ...).
