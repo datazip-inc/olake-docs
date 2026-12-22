@@ -8,6 +8,11 @@ on:
     # https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#on
   # Lets the site be deployed again without a commit, e.g. after changing ASK_OLAKE_API_URL.
   workflow_dispatch:
+    inputs:
+      indexnow_all:
+        description: Send every page in the sitemap to IndexNow, not only new and changed ones (to clear a backlog)
+        type: boolean
+        default: false
 
 # The build job only needs to read the repo; the deploy job below asks for the extra Pages scopes.
 permissions:
@@ -76,7 +81,7 @@ jobs:
     name: Deploy to Cloudflare
     if: vars.CLOUDFLARE_ACCOUNT_ID != ''
     # Uses the files the build job produced: one build per merge, so both hosts serve the same
-    # output and the build's own hooks (IndexNow) run once.
+    # output.
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -116,7 +121,18 @@ jobs:
       - name: Write _redirects and _headers, drop the redirect stubs
         run: node scripts/cloudflare/prepare-build.mjs build
 
+      # The receipt holds the page versions IndexNow last accepted, kept in the Actions cache. The
+      # IndexNow step compares the new build with it, so pages from a failed submit are sent again on
+      # the next deploy. Without a receipt (the first run, or none used for 7 days) every page is sent once.
+      - name: Restore the IndexNow receipt
+        if: env.SITE_URL == 'https://olake.io' && github.ref == 'refs/heads/master'
+        uses: actions/cache/restore@v6
+        with:
+          path: indexnow-receipt.json
+          key: indexnow-receipt-${{ github.run_id }}
+          restore-keys: indexnow-receipt-
       - name: Deploy
+        id: deploy
         run: npx --yes wrangler@4.159.0 deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -129,6 +145,23 @@ jobs:
           node scripts/cloudflare/test-deploy.mjs build "$SITE_URL" --json test-deploy.json > /dev/null \
             || { node -e "const r=require('./test-deploy.json');console.log(r.allFailures.slice(0,50).join('\n'));"; exit 1; }
           node -e "const r=require('./test-deploy.json');console.log(JSON.stringify({redirects:r.redirects,sitemap:r.sitemap},null,2))"
+
+      # Tells Bing and the other IndexNow engines about new, changed and removed pages, now that they
+      # are live. Runs whenever the deploy itself worked, even if the test above failed, since the
+      # pages are live either way. A failure here never fails the deploy.
+      - name: Tell IndexNow about new and changed pages
+        id: indexnow
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' && env.SITE_URL == 'https://olake.io' && github.ref == 'refs/heads/master' }}
+        continue-on-error: true
+        run: INDEXNOW_KEY="$(cat static/indexnow-key.txt)" node scripts/indexnow-submit.mjs build/sitemap.xml --receipt indexnow-receipt.json ${{ inputs.indexnow_all && '--all' || '' }}
+
+      # The script updated the receipt only if IndexNow accepted every page; keep it for the next deploy.
+      - name: Save the IndexNow receipt
+        if: ${{ !cancelled() && steps.indexnow.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: indexnow-receipt.json
+          key: indexnow-receipt-${{ github.run_id }}-${{ github.run_attempt }}
 
   start-ask-olake-index:
     name: Start the Ask OLake index run

@@ -737,13 +737,16 @@ The project integrates with several third-party services and plugins to enhance 
 #### 4.8.7 IndexNow
 
 - **Purpose**: Automatically notifies IndexNow-participating search engines (Bing, Yandex, Naver, Seznam and others; not Google) when content is updated, speeding up indexing
-- **Configuration**: Custom plugin located at `src/plugins/indexnow/index.js`
+- **Configuration**: Script `scripts/indexnow-submit.mjs`, run by the "Deploy to Cloudflare" job in `.github/workflows/deploy.yml`
 - **How it works**:
-  - After each build, the plugin reads the generated sitemap
-  - Extracts all URLs from the sitemap
-  - Submits them to the shared IndexNow endpoint (api.indexnow.org), which forwards them to all participating engines; HTTP 200 and 202 count as success, the status is logged, and a failure never fails the build. Runs only on a push to master
+  - Before the deploy, the job restores the receipt: the version of every page IndexNow last accepted, kept in the Actions cache
+  - After the deploy (even if its test fails, since the pages are live by then), the script compares the new build with the receipt and picks the pages that are new, removed, or have a new version. A page's version is its `lastmod` time. Pages without one in the sitemap (the home page, product and list pages, webinars and events) get a fingerprint of the text and links in their built `<main>` instead, so their edits are sent too. Without a receipt (the first run, or none used for 7 days) it sends every page once
+  - Submits them to the shared IndexNow endpoint (api.indexnow.org), which forwards them to all participating engines; HTTP 200 and 202 count as success. Each request is tried up to 3 times on a network error, HTTP 429 or 5xx. The status is logged, and a failure never fails the deploy. Runs only for the olake.io deploy from master
+  - When every page is accepted, the new versions become the receipt; when not, the old receipt is kept, so the next deploy sends those pages again
+  - To send every page once, for example to clear a backlog, run the Deploy workflow by hand with **indexnow_all** checked
+  - Try it without sending anything: `node scripts/indexnow-submit.mjs build/sitemap.xml --receipt receipt.json --dry-run`
   - Helps get new content indexed faster than waiting for search engines to crawl naturally
-- **API Key**: Stored in `INDEXNOW_KEY` environment variable (also hardcoded as fallback)
+- **API Key**: The only copy is `static/indexnow-key.txt`, served at https://olake.io/indexnow-key.txt (public by design). The deploy job passes it to the script as `INDEXNOW_KEY`; a dry run needs no key
 
 ## 5. Content Management
 
@@ -1103,8 +1106,8 @@ After each deployment, the following happens automatically:
    - Helps search engines discover new and updated content
 
 2. **IndexNow Notification**:
-   - IndexNow plugin automatically notifies Bing and Yandex
-   - Sends list of all URLs from sitemap
+   - After the Cloudflare deploy, `scripts/indexnow-submit.mjs` notifies Bing, Yandex and the other IndexNow engines
+   - Sends only the pages that are new, removed or changed since the last list IndexNow accepted
    - Speeds up indexing of new content
 
 3. **Algolia Search Indexing**:

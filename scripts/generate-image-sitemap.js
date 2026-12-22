@@ -18,6 +18,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const { decodeEntities, readPages } = require('./lib/sitemap')
 
 const SITE_URL = 'https://olake.io'
 const MAX_IMAGES_PER_PAGE = 1000
@@ -26,21 +27,6 @@ const CHROME_SHARE = 0.3
 
 const escapeXml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
-
-const decodeEntities = (s) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'")
-
-/** Reads <loc>/<lastmod> pairs from build/sitemap.xml. */
-function readPages(buildDir) {
-  const xml = fs.readFileSync(path.join(buildDir, 'sitemap.xml'), 'utf8')
-  const pages = []
-  for (const block of xml.match(/<url>[\s\S]*?<\/url>/g) || []) {
-    const loc = /<loc>([^<]+)<\/loc>/.exec(block)
-    if (!loc) continue
-    const lastmod = /<lastmod>([^<]+)<\/lastmod>/.exec(block)
-    pages.push({ url: decodeEntities(loc[1]), lastmod: lastmod ? lastmod[1] : null })
-  }
-  return pages
-}
 
 /** Maps a page URL to its built index.html, or null if it is not a built page. */
 function htmlPathFor(buildDir, pageUrl) {
@@ -81,7 +67,7 @@ function extractImages(html) {
 }
 
 function generateImageSitemap(buildDir = path.join(__dirname, '../build')) {
-  const pages = readPages(buildDir)
+  const pages = readPages(path.join(buildDir, 'sitemap.xml'))
 
   const perPage = []
   const pageCountByImage = new Map()
