@@ -4,17 +4,22 @@
 // .github/workflows/deploy.yml runs it after the deploy, so engines only fetch pages that are live.
 //
 //   INDEXNOW_KEY="$(cat static/indexnow-key.txt)" \
-//     node scripts/indexnow-submit.mjs <new sitemap.xml> --receipt <receipt.xml> [--all] [--dry-run]
+//     node scripts/indexnow-submit.mjs <new sitemap.xml> --receipt <receipt.json> [--all] [--dry-run]
 //
-// The receipt is the sitemap IndexNow last accepted. A page counts as changed when it is new, gone,
-// or has a new <lastmod> time compared with the receipt. Without a receipt, or with --all, every
-// page is sent. When IndexNow accepts everything, the new sitemap becomes the receipt; when it does
-// not, the receipt is left as it was, so the next run sends those pages again. Each request is tried
-// up to 3 times on a network error, HTTP 429 or 5xx. --dry-run prints the list, sends nothing, leaves
-// the receipt alone and needs no key. A failed request, a missing key or a sitemap with no pages
-// makes it exit 1; the workflow step has continue-on-error, so the deploy itself still succeeds.
+// The receipt holds the version of every page IndexNow last accepted. A page's version is its
+// <lastmod> time. Pages the sitemap gives no <lastmod> (the home page, product and list pages,
+// webinars and events) get a fingerprint of their built HTML instead, so an edit to them still
+// counts. A page counts as changed when it is new, gone, or has a new version. Without a receipt, or
+// with --all, every page is sent. When IndexNow accepts everything, the new versions become the
+// receipt; when it does not, the receipt is left as it was, so the next run sends those pages again.
+// Each request is tried up to 3 times on a network error, HTTP 429 or 5xx. --dry-run prints the
+// list, sends nothing, leaves the receipt alone and needs no key. A failed request, a missing key or
+// a sitemap with no pages makes it exit 1; the workflow step has continue-on-error, so the deploy
+// itself still succeeds.
 
-import { copyFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { readPages } from './lib/sitemap.js';
@@ -36,7 +41,7 @@ const RETRY_DELAY_MS = Number(process.env.INDEXNOW_RETRY_DELAY_MS ?? 5000);
 // Worth another try: rate limited, or a server error. 400, 403 and 422 mean the request is wrong.
 const isRetryable = (status) => status === 429 || status >= 500;
 
-const USAGE = 'usage: node scripts/indexnow-submit.mjs <new sitemap.xml> --receipt <receipt.xml> [--all] [--dry-run]';
+const USAGE = 'usage: node scripts/indexnow-submit.mjs <new sitemap.xml> --receipt <receipt.json> [--all] [--dry-run]';
 
 // parseArgs rejects unknown flags, so a typo such as --dryrun stops here instead of sending.
 let flags;
@@ -58,19 +63,77 @@ if (!newSitemap || positionals.length > 1) {
   process.exit(1);
 }
 
-// Page URL -> lastmod ('' when the sitemap has none), for pages on HOST only.
-function readSitemap(file) {
-  const pages = new Map();
-  for (const { url, lastmod } of readPages(file)) {
-    if (url.startsWith(`https://${HOST}/`)) pages.set(url, lastmod ?? '');
+// The built pages sit next to the sitemap: build/sitemap.xml, build/olake-go/index.html.
+const buildDir = dirname(newSitemap);
+
+// The built HTML file of a page, or null when the build has none.
+function builtFile(url) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return null;
   }
-  return pages;
+  const candidates = pathname.endsWith('/')
+    ? [join(buildDir, pathname, 'index.html')]
+    : [join(buildDir, `${pathname}.html`), join(buildDir, pathname, 'index.html')];
+  return candidates.find((file) => existsSync(file)) ?? null;
 }
 
-// The new sitemap becomes the receipt: everything in it has now reached IndexNow.
+// A short hash of what a reader gets from the page's <main>: its text, and where its links, images
+// and embeds point. The navbar, footer and scripts are left out, so new asset hashes after a rebuild,
+// or a navbar change, do not count as an edit to every page.
+function fingerprint(html) {
+  const start = html.search(/<main\b/i);
+  const end = html.lastIndexOf('</main>');
+  const main = (start !== -1 && end > start ? html.slice(start, end) : html).replace(
+    /<(script|style|noscript)\b[\s\S]*?<\/\1>/gi,
+    ' '
+  );
+  const targets = [...main.matchAll(/<(?:a|img|iframe|source|video)\b[^>]*?\s(?:href|src)=("[^"]*"|'[^']*'|[^\s>]+)/gi)];
+  const text = main.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return createHash('sha256')
+    .update([text, ...targets.map((match) => match[1])].join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+// Page URL -> version, for pages on HOST only: the <lastmod>, or for a page without one 'html:' and
+// the fingerprint of its built HTML ('' when the build has no file for it, so its edits go unseen).
+function readVersions(sitemap) {
+  const versions = new Map();
+  let undated = 0;
+  const unseen = [];
+  for (const { url, lastmod } of readPages(sitemap)) {
+    if (!url.startsWith(`https://${HOST}/`)) continue;
+    if (lastmod) {
+      versions.set(url, lastmod);
+      continue;
+    }
+    undated++;
+    const file = builtFile(url);
+    if (!file) unseen.push(url);
+    versions.set(url, file ? `html:${fingerprint(readFileSync(file, 'utf8'))}` : '');
+  }
+  if (undated > 0) console.log(`[indexnow] ${undated} pages have no <lastmod>: compared by a fingerprint of their built HTML`);
+  if (unseen.length > 0) {
+    const sample = unseen.slice(0, 5).join(' ') + (unseen.length > 5 ? ' ...' : '');
+    console.warn(`[indexnow] no built HTML in ${buildDir} for ${unseen.length} of them, so their edits are not seen: ${sample}`);
+  }
+  return versions;
+}
+
+// The receipt: page URL -> version, as IndexNow last accepted them. Entries that are not HOST URLs
+// with a text version are dropped, so a damaged receipt cannot send stray URLs.
+function readReceipt(file) {
+  const entries = Object.entries(JSON.parse(readFileSync(file, 'utf8')) ?? {});
+  return new Map(entries.filter(([url, version]) => url.startsWith(`https://${HOST}/`) && typeof version === 'string'));
+}
+
+// Everything in the new sitemap has now reached IndexNow: its versions become the receipt.
 function saveReceipt() {
   if (!receipt) return;
-  copyFileSync(newSitemap, receipt);
+  writeFileSync(receipt, `${JSON.stringify(Object.fromEntries(current), null, 1)}\n`);
   console.log(`[indexnow] receipt updated: ${receipt}`);
 }
 
@@ -99,7 +162,7 @@ async function submit(batch) {
   return false;
 }
 
-const current = readSitemap(newSitemap);
+const current = readVersions(newSitemap);
 if (current.size === 0) {
   console.error(`[indexnow] no ${HOST} URLs in ${newSitemap}: the sitemap is empty or broken`);
   process.exit(1);
@@ -108,7 +171,7 @@ if (current.size === 0) {
 let previous = null;
 if (receipt && existsSync(receipt)) {
   try {
-    previous = readSitemap(receipt);
+    previous = readReceipt(receipt);
   } catch (error) {
     console.warn(`[indexnow] could not read the receipt ${receipt}: ${error.message}`);
   }
