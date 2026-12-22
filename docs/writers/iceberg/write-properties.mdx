@@ -1,0 +1,113 @@
+---
+title: "Iceberg Write Properties for OLake Go Destinations"
+seo_title: "Iceberg Write Properties in OLake Go"
+description: Set Iceberg write properties such as compression, target file size and Parquet page and row group limits for every table an OLake Go destination writes.
+sidebar_label: Write Properties
+sidebar_position: 7
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Iceberg write properties
+
+`write_properties` sets Iceberg write properties for every table that one Iceberg destination writes.
+Use it to change compression or the target file size, or the limits that keep Parquet pages and row groups small enough for query engines to read when rows are large.
+
+Leave it empty to keep the defaults. Most tables never need it.
+
+## Where to set it
+
+<Tabs groupId="interface">
+<TabItem value="ui" label="OLake UI" default>
+
+1. Open the Iceberg destination, or create one.
+2. Below the catalog fields, open **Advanced settings**. The panel is closed until you open it, or until the destination already has a write property.
+3. Under **Write Properties**, add each property as a key and a value, for example `write.parquet.compression-codec` and `zstd`.
+4. Save the destination. The next sync of every job that uses it applies the properties.
+
+![The Iceberg destination form in the OLake UI with Advanced settings open, showing two write properties as key and value pairs: write.parquet.compression-codec set to zstd, and olake.write.parquet.row-group-max-large-row-bytes set to 134217728.](/img/docs/iceberg/write-properties-advanced-settings.webp)
+
+</TabItem>
+<TabItem value="cli" label="CLI">
+
+Add `write_properties` to the `writer` block of `destination.json`. Values are strings, numbers included.
+
+```json title="destination.json"
+{
+  "type": "ICEBERG",
+  "writer": {
+    "catalog_type": "glue",
+    "catalog_name": "olake_iceberg",
+    "iceberg_s3_path": "s3://<BUCKET_NAME>/",
+    "aws_region": "<AWS_REGION>",
+    "arrow_writes": false,
+    "write_properties": {
+      "write.parquet.compression-codec": "zstd",
+      "olake.write.parquet.row-group-max-large-row-bytes": "134217728"
+    }
+  }
+}
+```
+
+</TabItem>
+</Tabs>
+
+## Which value wins
+
+1. A property set on the table itself, for example with Spark `ALTER TABLE ... SET TBLPROPERTIES`.
+2. The destination's `write_properties`.
+3. The default.
+
+`write_properties` is not saved on the tables. It applies while OLake Go writes, so the files that later syncs write follow it and files already written keep their layout.
+
+The properties apply when **Enable Arrow Writes** (`arrow_writes`) is off, which is the default. With Arrow writes on, the Arrow writer writes the files and does not read them.
+
+Keys are not checked. A misspelled key is ignored, so copy keys from the tables below. Sizes are whole numbers of bytes.
+
+To confirm the destination passed them on, look for this line near the start of the sync log. It lists the keys, not the values.
+
+```text
+Writer defaults from destination write_properties: [write.parquet.compression-codec]
+```
+
+## Parquet page and row group limits
+
+These four properties bound how much data OLake Go puts in one Parquet page and one row group. Set one to `0` to turn it off.
+
+| Property | Default | What it limits |
+| --- | --- | --- |
+| `olake.write.parquet.page-check-bytes` | `2097152` (2 MiB) | Bytes one column takes before OLake Go asks Parquet to check its page size. A page then stays near 1 MiB plus one value. |
+| `olake.write.parquet.large-row-bytes` | `32768` (32 KiB) | Size from which a row counts as large for the next property. |
+| `olake.write.parquet.row-group-max-large-row-bytes` | `536870912` (512 MiB) | Bytes of large rows in one row group. |
+| `olake.write.parquet.row-group-max-uncompressed-bytes` | `1073741824` (1 GiB) | Uncompressed bytes in one row group. |
+
+A row group also ends at `write.parquet.row-group-size-bytes` of compressed data (128 MiB by default), whichever limit comes first.
+
+**Why they exist.** Parquet checks page sizes no more often than every 100 rows, and a row group is closed mostly on its compressed size.
+With JSON documents of about 2.2 MB, that gave pages of 234 MiB and row groups of 3.6 GiB uncompressed in our tests.
+Query engines read a page, and often a whole row group, into memory at once, and Spark could not read that table: one batch was above Arrow's 2 GiB vector limit.
+
+**What they cost.** On 200,000 Postgres rows of about 10 KB, the defaults wrote the same files as before: the same size and the same page sizes. The writer used 2.5% more CPU, about 1 microsecond per row.
+
+### When to change them
+
+- **A query engine runs out of memory on a table with large rows** (JSON documents, long text): lower `olake.write.parquet.row-group-max-large-row-bytes`, for example to `134217728` (128 MiB).
+  Engines that read a row group at a time use memory in proportion to it. In our tests, a DuckDB group by over a column of 2 MB JSON documents, on one thread, peaked at 1.0 GB with 128 MiB row groups and 1.6 GB with 256 MiB. With 4 threads and a 4 GB limit, it passed at 128 MiB and failed at 256 MiB.
+- **Spark fails with `OversizedAllocationException` on large rows**: lower the read batch on the table instead, with the table property `read.parquet.vectorization.batch-size`, for example `64`. Spark reads 5,000 rows per batch by default.
+- **Files are bigger than expected after you lowered `page-check-bytes`**: smaller pages compress worse. At 512 KiB, 10 KB rows came out 7% bigger. Keep the default unless pages are the problem.
+
+## Other Iceberg write properties
+
+Any Iceberg write property that the Parquet writer reads works here. The ones people change most:
+
+| Property | Iceberg default | Effect |
+| --- | --- | --- |
+| `write.parquet.compression-codec` | `zstd` | Compression codec: `zstd`, `snappy`, `gzip`, `lz4` or `uncompressed`. |
+| `write.parquet.compression-level` | codec default | Compression level, for codecs that have levels. |
+| `write.target-file-size-bytes` | `536870912` (512 MiB) | Size at which OLake Go starts a new data file. |
+| `write.parquet.row-group-size-bytes` | `134217728` (128 MiB) | Compressed size of a row group. |
+| `write.parquet.page-size-bytes` | `1048576` (1 MiB) | Target size of a page. |
+| `write.parquet.dict-size-bytes` | `2097152` (2 MiB) | Size of a column's dictionary before Parquet falls back to plain encoding. |
+
+The full list is in the [Iceberg write properties reference](https://iceberg.apache.org/docs/latest/configuration/#write-properties).
