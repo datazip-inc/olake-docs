@@ -172,7 +172,7 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <p>MySQL uses <strong>binlog position</strong> for global state tracking to maintain the replication position across all streams.</p>
               <CodeBlock language="json" title="state.json (MySQL)">{`{
   "type": "STREAM",
-  "version": 9,
+  "version": 10,
   "global": {
     "state": {
       "server_id": 261398335,
@@ -194,7 +194,7 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <p>PostgreSQL uses <strong>LSN (Log Sequence Number)</strong> for global state tracking to maintain the replication position across all streams.</p>
               <CodeBlock language="json" title="state.json (PostgreSQL)">{`{
   "type": "STREAM",
-  "version": 9,
+  "version": 10,
   "global": {
     "state": {
       "lsn": "BD7/650015C8"
@@ -254,8 +254,8 @@ olakego/source-[SOURCE-TYPE]:latest \\
               <tr>
                 <td><strong><code>version</code></strong></td>
                 <td>integer</td>
-                <td><code>9</code></td>
-                <td>State format version, written by OLake Go. A new state starts at the current version (<code>9</code> in OLake Go v1.2.3). A file without <code>version</code> (including <code>{'{}'}</code>) runs at version <code>0</code> for the life of the pipeline, which keeps every older type mapping (for example decimals as double, unparseable timestamps as 1970-01-01). Do not edit it.</td>
+                <td><code>10</code></td>
+                <td>State format version, written by OLake Go. A new state starts at the current version (<code>10</code> in OLake Go v1.3.0). A file without <code>version</code> (including <code>{'{}'}</code>) runs at version <code>0</code> for the life of the pipeline, which keeps every older type mapping (for example decimals as double, unparseable timestamps as 1970-01-01). Do not edit it.</td>
               </tr>
               <tr>
                 <td><strong><code>global</code></strong></td>
