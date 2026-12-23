@@ -10,6 +10,7 @@ import { MAX_QUESTION_CHARS } from './limits'
 import { MarkdownContent } from './Markdown'
 import { redactSecrets } from './redact'
 import { useAskOlake } from './useAskOlake'
+import type { MoveHandle } from './useMove'
 import { useResize } from './useResize'
 
 const SUGGESTIONS = [
@@ -35,10 +36,11 @@ type ChatPanelProps = {
   captchaSiteKey: string
   isOpen: boolean
   isMobile: boolean
+  moveHandle: MoveHandle
   onClose: () => void
 }
 
-function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelProps) {
+function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, moveHandle, onClose }: ChatPanelProps) {
   const captchaRef = useRef<HTMLDivElement>(null)
   const {
     turns,
@@ -157,7 +159,13 @@ function Panel({ apiUrl, captchaSiteKey, isOpen, isMobile, onClose }: ChatPanelP
         </button>
       )}
 
-      <div className='flex shrink-0 items-center justify-between border-0 border-b border-solid border-olake-line bg-olake-surface-alt py-[10px] pr-[14px] pl-[26px]'>
+      <div
+        {...(isMobile ? undefined : moveHandle)}
+        className={clsx(
+          'flex shrink-0 items-center justify-between border-0 border-b border-solid border-olake-line bg-olake-surface-alt py-[10px] pr-[14px] pl-[26px]',
+          !isMobile && 'cursor-grab touch-none'
+        )}
+      >
         <div className='flex items-center gap-[6px]'>
           <PiSparkle className='text-olake-blue' size={16} />
           <p className='m-0 text-[14px] font-semibold text-olake-ink'>Ask OLake</p>
