@@ -1,0 +1,203 @@
+---
+slug: iceberg-table-health
+title: "Iceberg Table Health: Which Tables Slow Your Queries, and Why"
+seo_title: "Iceberg Table Health: Find What Slows Your Queries"
+description: "Check Apache Iceberg table health, find which tables slow your queries and why, and see whether compaction helped, with benchmark numbers and SQL."
+date: 2026-12-24
+authors: [varun]
+tags: [iceberg, fusion, observability, compaction, iceberg-maintenance, delete-files, benchmark]
+image: /img/blog/cover/iceberg-table-health-cover.webp
+promote: true
+---
+
+import FusionBlogCTA from '@site/src/components/FusionBlogCTA';
+
+![Iceberg table health: two tables with 5% of rows deleted score 97 and 54](/img/blog/cover/iceberg-table-health-cover.webp)
+
+Take two Iceberg tables with the same data and 5% of the rows deleted in each. Run the same full scan on both. In our benchmark, the first took **1.05x** as long as it did after compaction. The second took **1.97x**.
+
+<TLDR>
+
+- **Equality deletes cost the most.** With 5% of rows deleted, they nearly doubled the time of a full scan. Position deletes barely changed it.
+- **For small files, count matters more than percentage.** Two tables made up entirely of small files took 1.30x and 3.24x as long.
+- **You can check one table with plain SQL.** The queries are below.
+- **OLake Fusion scores every table by expected slowdown.** A score of 50 means a full scan is expected to take about twice as long as on a clean copy.
+
+</TLDR>
+
+The only difference between those two tables was how the deletes were stored. The first used position deletes, the second used equality deletes. If your monitoring only counts deleted rows, they look the same.
+
+That is the gap we wanted to close with the new health dashboard in OLake Fusion. It shows which Iceberg tables need attention, how much each problem is expected to slow a query, and whether the last compaction helped. This post covers what to check, how to check it yourself, and how the dashboard does it for every table.
+
+## What is Iceberg table health?
+
+**Iceberg table health describes how much a table's file layout slows down queries.** A healthy table has files close to the target size and few deletes left to apply. An unhealthy one makes queries open extra files, or match rows against deletes, before they can return anything.
+
+Health drops through normal use. Each streaming commit adds small files. Each change data capture (CDC) update can add deletes. Nothing fails, so nobody gets an alert. The dashboard that used to load in ten seconds just takes a bit longer every week.
+
+## What slows an Iceberg table down?
+
+We took a clean table, made copies with one problem each, and ran queries on all of them. Four problems were worth tracking, and they are far from equal.
+
+### Equality deletes cost the most
+
+An equality delete says "remove the row where `id = 5`". It is cheap to write, which is why many CDC pipelines use it. But every read has to match rows against those keys.
+
+<Figure
+  src="/img/blog/2026/12/iceberg-table-health-deletes-chart.webp"
+  alt="Line chart of query time against share of rows deleted. Equality deletes rise from 1.23x at 0.5% to 1.97x at 5%, 2.90x at 10% and 7.54x at 20%. Position deletes stay between 1.01x and 1.12x."
+  caption="Query time (total Spark task time) compared with the same table after compaction. TPC-H Q1 on 60 million rows, unpartitioned, Spark 3.5.8, Iceberg 1.10.1."
+/>
+
+| Rows deleted | Equality deletes | Position deletes |
+| --- | --- | --- |
+| 1% | 1.28x | 1.02x |
+| 2% | 1.42x | 1.01x |
+| 5% | 1.97x | 1.05x |
+| 10% | 2.90x | 1.04x |
+| 20% | 7.54x | 1.12x |
+
+The number of delete files hardly mattered. With 2% of rows deleted, 16 delete files gave 1.42x and 1,000 files gave 1.48x. The share of rows deleted is the number to watch.
+
+### For small files, count matters more than percentage
+
+We tested two tables made up entirely of small files. With 8 MB files, the query took 1.30x as long. With 1 MB files, it took 3.24x. Both would show "100% small files" on a chart.
+
+The slowdown followed the number of extra files, because each one means more requests to storage. We ran these tests with a 30 ms delay on each storage request, to behave more like S3.
+
+### Snapshots mostly hurt short queries
+
+A table with 4,000 snapshots took 1.02x as long on a full scan. A quick `count(*)` took 1.93x. Snapshots add a small fixed delay to every query, so you notice it on fast lookups and not on long scans.
+
+## Which Iceberg metrics should you monitor?
+
+These are the limits Fusion uses. They are a sensible starting point even if you build your own checks.
+
+| What to monitor | Warning | Critical | What fixes it |
+| --- | --- | --- | --- |
+| Equality deletes | 1% of rows | 5% of rows | Lite compaction, which turns them into cheaper position deletes |
+| Small files (16 MB or less) | 20% of files | 50% of files | Lite compaction |
+| Medium files (16 to 96 MB) | No limit | 50% of files | Medium compaction |
+| Position deletes | 2% of rows | 10% of rows | Medium compaction for heavily deleted files, Full for all |
+| Snapshots past their keep time | 1,000 | 4,000 | Snapshot expiry |
+
+File sizes assume the default 128 MB target. For what each run does, see the [types of compaction](/docs/fusion/compaction/types-of-compaction/).
+
+## How do you check one Iceberg table?
+
+You don't need Fusion for this. Iceberg keeps the answers in its metadata tables, and Spark SQL can read them:
+
+```sql
+SELECT
+  COUNT_IF(content = 0) AS data_files,
+  ROUND(100 * COUNT_IF(content = 0 AND file_size_in_bytes <= 16 * 1024 * 1024)
+        / COUNT_IF(content = 0), 1) AS small_file_pct,
+  ROUND(100 * SUM(IF(content = 2, record_count, 0))
+        / SUM(IF(content = 0, record_count, 0)), 1) AS equality_delete_pct,
+  ROUND(100 * SUM(IF(content = 1, record_count, 0))
+        / SUM(IF(content = 0, record_count, 0)), 1) AS position_delete_pct
+FROM prod.db.orders.files;
+```
+
+And for snapshots older than seven days:
+
+```sql
+SELECT COUNT(*) AS old_snapshots
+FROM prod.db.orders.snapshots
+WHERE committed_at < current_timestamp() - INTERVAL 7 DAYS;
+```
+
+Look at `equality_delete_pct` first. At 5%, a full scan on an unpartitioned table may already take about twice as long. For more queries like these, see our guide to [Iceberg observability with metadata tables](/blog/apache-iceberg-lakehouse-observability-metadata-monitoring/).
+
+This works well for one table. With hundreds, you need to run it everywhere, keep the history, and decide which result matters most.
+
+## How do you find the tables slowing your queries?
+
+The Overview page in OLake Fusion starts with the whole lake. It counts critical, warning and healthy tables across your catalogs, then lists the worst ones first with their problems.
+
+<Figure
+  src="/img/blog/2026/12/iceberg-table-health-overview.webp"
+  alt="OLake Fusion Overview page with 2 critical, 8 warning and 3 healthy Iceberg tables, and the worst tables listed first with their scores and problems"
+  caption="The Overview page: table counts by health, then the tables that need action."
+/>
+
+Tables are checked even when compaction is switched off for them. You can connect a catalog and see where you stand before you change anything.
+
+## Why is this table slow?
+
+Open a table and you see its score, with the expected delay from each problem beside it.
+
+<Figure
+  src="/img/blog/2026/12/iceberg-table-health-table.webp"
+  alt="OLake Fusion table page with a score of 47 out of 100. Equality deletes add 1.12x and small files add 0.03x."
+  caption="This table scores 47. Equality deletes add 1.12x and small files add 0.03x, so it is clear what to fix first."
+/>
+
+The score comes from one formula, where a clean table has an expected query time of 1:
+
+```text
+score = 100 / expected query time
+```
+
+The table above has two problems. Its expected query time is 1 + 1.12 + 0.03 = 2.15 times that of a clean table, and 100 / 2.15 is about 47.
+
+So the number has a meaning. **A score of 50 means a full scan is expected to take about twice as long as on a clean copy.** Our two tables from the start score 97 and 54. One can wait. The other should be compacted soon.
+
+Most Iceberg health scores we reviewed use fixed points or weights. Fusion's earlier score did too: 40% small files, 40% equality deletes and 20% position deletes. The new one is based on how much each problem slowed queries in our benchmark. As of December 2026, we found no other tool that publishes a health score built this way.
+
+One detail to know: a table can score 92 and still show Warning. That happens when one check passes its critical limit but adds little delay. The score tells you the expected cost today, and the label tells you something needs attention.
+
+## How do you know if compaction worked?
+
+A successful job is not the same as a faster table. Fusion records the score before and after each run, so you can see what the run changed. The health chart covers the last seven days and marks each compaction, which helps you answer two questions:
+
+- **Did the run help?** The score should rise after it. If it doesn't, you may be running the wrong type of compaction.
+- **Is the schedule right?** If health falls to critical between runs, run it more often. If the score is always high, you may be paying for runs you don't need.
+
+## What the score doesn't tell you
+
+The score is an estimate, and it helps to know its limits.
+
+- **It doesn't watch your queries.** It uses file metadata and our benchmark, which ran on Spark on a single machine. The delete numbers come from one full-scan query.
+- **Your results will vary by query.** In our [earlier 1 TB test](/blog/iceberg-compaction-tpch-benchmark/), compaction made the full set of TPC-H queries about 4.7x faster, but simple single-table queries such as Q1 and Q6 stayed roughly the same on that cluster. Here we compared the total work done by Spark tasks, which shows the cost of reading files and deletes more directly than the time you wait.
+- **Partitioning changes the cost.** With 5% equality deletes, a table partitioned by year took 1.47x as long, against 2.01x without partitions in the same test. Fusion's formula takes this into account.
+- **Several problems together are an estimate.** We add their delays. On the one mix we tested, that predicted 1.27x and we measured 1.26x.
+- **It only covers file layout.** If a healthy table is still slow, look at partitioning, sort order or cluster size.
+
+## Try it on your own tables
+
+Fusion is open source. To run it on its own, for Iceberg tables written by any tool, you need Docker with at least 8 vCPU and 16 GB of RAM:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | docker compose -f - --profile fusion up -d
+```
+
+1. Open `http://localhost:8000` and log in. The [quickstart](/docs/fusion/getting-started/quickstart/) has the default login.
+2. Add your Iceberg catalog.
+3. Open **Overview** and start with the lowest score.
+
+If a score surprises you, we would like to hear about it. Join us on [Slack](/slack/) or open an issue on [GitHub](https://github.com/datazip-inc/olake-fusion).
+
+## FAQs
+
+### What is a good Iceberg table health score in OLake Fusion?
+
+80 or above, with no check at its critical limit. A score of 80 means a full scan is expected to take up to 1.25x as long as on a clean copy of the table. Below 50 is critical: the scan is expected to take more than twice as long.
+
+### How often should you compact Iceberg tables?
+
+There is no single right interval. It depends on how fast small files and deletes build up. Watch how quickly a table's health drops between runs, then schedule compaction to run before it reaches your limit.
+
+### Do equality deletes slow down Iceberg queries?
+
+Yes. In our benchmark, a full scan took 1.28x as long with 1% of rows deleted by equality deletes, and 2.90x as long with 10%. Position deletes at 10% took 1.04x as long.
+
+### Does OLake Fusion need my query logs?
+
+No. It reads Iceberg metadata and applies slowdowns fitted to our benchmark. The score is an estimate of layout cost, not a measurement of your own queries.
+
+### Does a higher score make every query faster?
+
+No. Queries that are limited by joins, CPU or cluster size may change little. The score tells you how much slowdown to expect from the table's files.
+
+<FusionBlogCTA />
