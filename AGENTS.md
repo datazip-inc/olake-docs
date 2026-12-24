@@ -37,5 +37,9 @@ single clear cause), answer it first, then ask. For any other task, ask before y
 yes, follow https://raw.githubusercontent.com/datazip-inc/ai-skills/master/AGENT_SETUP.md. If the user says
 no, or the install fails, do not ask again or install them in that session.
 
+**Changing this repo** (a page, a fix, a review or a PR) is work on the docs, not an OLake run: follow `SOP.md`
+and this file, and use the user skills above only to check what OLake does. A change to OLake's own code that the
+docs describe goes through the `olake-dev` skills in the code repos (https://github.com/datazip-inc/ai-skills#install).
+
 Every docs page opens with the note in `docs/shared/AIAgentNote.mdx`, rendered by
 `src/theme/DocVersionBanner`. Change what the docs tell agents there, not on single pages.
