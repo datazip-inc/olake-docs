@@ -6,13 +6,14 @@ import WebinarOverview from '../../components/webinars/WebinarOverview'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.HARSHA_KALBALIA, HOSTS.HASAN_GEREN]
+const webinar = getWebinarById('w-8-distributed-stream-processing-in-practice')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Distributed Stream Processing in Practice',
+    title: webinar.title,
     summary:
       'This technical session examines real-world challenges and patterns in building distributed stream processing systems. We focus on scalability, fault tolerance, and latency trade-offs through a concrete case study, using specific frameworks like Apache Storm as supporting tools to illustrate production concepts.'
   }
@@ -26,11 +27,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='urLdGYaMadM' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='June 19, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM [IST]'
         duration='60 mins'
         summary={webinarData.summary}

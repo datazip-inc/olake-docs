@@ -9,20 +9,14 @@ import meetupData from '../../data/webinar/5th.json'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [
-  HOSTS.HARSHA_KALBALIA,
-  HOSTS.JYOTI,
-  HOSTS.RIYA_KHANDELWAL,
-  HOSTS.ADITI_FATWANI,
-  HOSTS.TULSI_THAKUR,
-  HOSTS.MITALI_GUPTA
-]
+const webinar = getWebinarById('w-5-women-in-data-engineering')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Women in Data: Technical Expertise and Career Paths',
+    title: webinar.title,
     summary:
       'Join us for an in-depth technical discussion with six accomplished women data engineers who are architecting the backbone of modern data-driven organizations. This 60-minute session brings together specialists from healthcare, retail, cloud platforms, and enterprise data systems to share their technical approaches to solving complex data engineering challenges.'
   }
@@ -41,13 +35,13 @@ const WebinarPage = () => {
       />
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='7fuvICHBvbc' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
 
         {/* comming soon */}
       </div>
 
       <WebinarOverview
-        date='April 30, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM [IST]'
         duration='60 mins'
         summary={webinarData.summary}

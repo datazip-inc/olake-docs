@@ -6,13 +6,14 @@ import WebinarCoverImage from '../../components/webinars/WebinarCoverImage'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.SACHIN_TRIPATHI, HOSTS.HARSHA_KALBALIA]
+const webinar = getWebinarById('w-4-pratical-session-on-apache-iceberg')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Practical Apache Iceberg Session by Sachin Tripathi',
+    title: webinar.title,
     summary:
       'The session will examine Icebergs ACID-like transaction model, time travel capabilities, schema evolution mechanisms, hidden partitioning system, and catalog architecture. Sachin will demonstrate how these features enable cross-engine compatibility for true data democracy while breaking free from vendor lock-in. We will analyze how Icebergs architecture reduces cloud costs through intelligent pruning and optimized file management without sacrificing transactional guarantees.'
   }
@@ -32,13 +33,13 @@ const WebinarPage = () => {
       {/* </div> */}
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='rkYXBdp7uSw' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
 
         {/* comming soon */}
       </div>
 
       <WebinarOverview
-        date='March 28, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='06:00 AM EST, 04:00 PM [IST]'
         duration='45 mins'
         summary={webinarData.summary}

@@ -5,13 +5,14 @@ import WebinarOverview from '../../components/webinars/WebinarOverview'
 import WebinarCoverImage from '../../components/webinars/WebinarCoverImage'
 import React from 'react'
 import YouTubeEmbed from '@site/src/components/webinars/YouTubeEmbed'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.AMIT_GILAD, HOSTS.YONATAN_DOLAN, HOSTS.VISHWAS_NARAYAN, HOSTS.HARSHA_KALBALIA]
+const webinar = getWebinarById('w-2-best-practices-iceberg')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Best Practices for Migrating to Apache Iceberg',
+    title: webinar.title,
     summary:
       'Join us for an in-depth session on planning your Iceberg project. We will cover the best practices, tools, and strategies to ensure a smooth and efficient migration.'
   }
@@ -30,13 +31,13 @@ const WebinarPage = () => {
       />
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='8gnkqmrbGeY' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
 
         {/* comming soon */}
       </div>
 
       <WebinarOverview
-        date='December 15, 2024'
+        date={webinar.overviewDate ?? webinar.date}
         time='10:00 AM - 11:30 AM'
         duration='1.5 hours'
         summary={webinarData.summary}
