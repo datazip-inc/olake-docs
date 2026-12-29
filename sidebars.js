@@ -397,6 +397,7 @@ const fusionDocSidebar = {
       ],
     },
     { type: 'doc', id: 'fusion/cleanup/configuration', label: 'Cleanup' },
+    { type: 'doc', id: 'fusion/maintenance/table-health', label: 'Table Health' },
     { type: 'doc', id: 'fusion/maintenance/runs-and-logs', label: 'Runs & Logs' },
     { type: 'doc', id: 'fusion/maintenance/metrics', label: 'Metrics' },
     {
