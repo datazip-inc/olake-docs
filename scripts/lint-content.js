@@ -96,6 +96,57 @@ function* proseLines(file, lines, bodyStart) {
   if (fence) add('error', file, fence.line, 'unclosed-fence', 'code fence is never closed')
 }
 
+// ---- docs pages outside the sidebar (issue #598) ----
+// A docs file that is not in sidebars.js is still served at its URL, so a post linking
+// to it sends readers to a page nobody maintains as a live page. This is a warning for
+// now, like the other existing-debt rules: posts and connector pages still link such
+// pages today, and retiring each one needs a decision per page. Once those links are
+// gone, flip posts to errors so new ones fail the lint (they already fail --strict).
+const normalizeDocRoute = (route) =>
+  route.replace(/[#?].*$/, '').replace(/\.mdx?$/, '').replace(/\/index$/, '').replace(/\/$/, '') || '/docs'
+
+const sidebarRoutes = new Set()
+{
+  const sidebars = path.join(ROOT, 'sidebars.js')
+  if (fs.existsSync(sidebars)) {
+    for (const m of fs.readFileSync(sidebars, 'utf8').matchAll(/\bid:\s*['"]([^'"]+)['"]/g)) {
+      sidebarRoutes.add(normalizeDocRoute(`/docs/${m[1]}`))
+    }
+  }
+}
+
+// route -> { id, unlisted } for every docs file, so a link to a page that does not
+// exist at all is left to the broken-link check instead of being reported here.
+const docRoutes = new Map()
+for (const file of walk(path.join(ROOT, 'docs'))) {
+  const id = path.relative(path.join(ROOT, 'docs'), file).replace(/\.mdx?$/, '')
+  if (id.startsWith('shared/') || id.startsWith('drafts/')) continue
+  const { fm } = parse(file)
+  if (fm && fm.draft === true) continue
+  let route = `/docs/${id}`
+  if (fm && typeof fm.slug === 'string' && fm.slug) {
+    route = fm.slug.startsWith('/') ? `/docs${fm.slug}` : `/docs/${path.posix.dirname(id)}/${fm.slug}`
+  }
+  docRoutes.set(normalizeDocRoute(route), { id, unlisted: Boolean(fm && fm.unlisted === true) })
+}
+
+/** Yields the /docs routes a line links to: markdown links, href attributes, absolute
+ * olake.io links, and relative .md/.mdx paths resolved against the linking file. */
+function* docLinksIn(file, ln) {
+  for (const m of ln.matchAll(/\]\(([^)\s]+)\)|href\s*=\s*["'{]([^"'}\s]+)["'}]/g)) {
+    const url = m[1] || m[2]
+    if (!url) continue
+    const absolute = /^(?:https:\/\/olake\.io)?(\/docs(?:\/[^#?\s]*)?)/.exec(url)
+    if (absolute) {
+      yield normalizeDocRoute(absolute[1])
+    } else if (/\.mdx?(?:[#?]|$)/.test(url) && !/^[a-z]+:/i.test(url)) {
+      const target = path.resolve(path.dirname(file), url.replace(/[#?].*$/, ''))
+      const rel = path.relative(path.join(ROOT, 'docs'), target)
+      if (!rel.startsWith('..')) yield normalizeDocRoute(`/docs/${rel.split(path.sep).join('/')}`)
+    }
+  }
+}
+
 function lintMarkdown(file, kind) {
   const { fm, fmError, lines, bodyStart } = parse(file)
   const rel = path.relative(ROOT, file)
@@ -136,6 +187,21 @@ function lintMarkdown(file, kind) {
     }
     if (/https:\/\/olake\.io\/(?:docs|blog|customer-stories|learn|compare)\//.test(ln) && !/^\s*(?:import|export)\b/.test(ln)) {
       add('warn', file, no, 'self-link', 'absolute olake.io link: prefer a relative /path/')
+    }
+    if (sidebarRoutes.size && !/^\s*(?:import|export)\b/.test(ln)) {
+      for (const route of docLinksIn(file, noInline)) {
+        if (route === '/docs' || route.startsWith('/docs/category/')) continue
+        const target = docRoutes.get(route)
+        if (!target || sidebarRoutes.has(route)) continue
+        if (kind === 'doc' && target.id === rel.replace(/^docs\//, '').replace(/\.mdx?$/, '')) continue
+        add(
+          'warn',
+          file,
+          no,
+          'non-sidebar-doc-link',
+          `links ${route}/, a docs page that is not in the sidebar${target.unlisted ? ' (unlisted)' : ''}: link a sidebar page instead, or add the page to sidebars.js`
+        )
+      }
     }
     if (kind === 'post' && /<h1[\s>]/i.test(noInline)) {
       add('error', file, no, 'second-h1', 'second H1 (<h1>): the page title comes from the front matter; use "##" or an <h2>')
