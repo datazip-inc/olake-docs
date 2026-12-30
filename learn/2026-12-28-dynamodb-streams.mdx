@@ -73,7 +73,7 @@ This mapping means the stream scales with the table, and it also explains Lambda
 - **Before and after images:** A record can carry both versions of an item, which lets a consumer see exactly which attributes changed.
 - **Automatic scaling:** There are no shards to provision, since DynamoDB manages them alongside the table's partitions.
 - **Native Lambda integration:** Lambda handles polling, batching, checkpointing, and retries.
-- **Low read cost:** Enabling a stream is free, and [reads made by Lambda are not charged](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CostOptimization_StreamsUsage.html) (checked Oct 2026). Other consumers get 2.5 million free read requests per month in each Region before charges begin.
+- **Low read cost:** [Streams are billed by read request](https://aws.amazon.com/dynamodb/pricing/on-demand/) (checked Dec 2026), but [reads made by Lambda are free, and other consumers get 2.5 million free read requests per month in each Region](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CostOptimization_StreamsUsage.html) (checked Dec 2026).
 
 ## DynamoDB Stream Record Types
 
@@ -165,7 +165,7 @@ There are two main ways to process stream records: AWS Lambda, which fits most w
 
 ### Option 1: AWS Lambda
 
-Lambda connects to the stream through an event source mapping, which [polls each shard about four times per second](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html) and passes records to the function in batches. The function's execution role also needs permission to read the stream.
+Lambda connects to the stream through an event source mapping, which [polls each shard about four times per second](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html) and passes records to the function in batches. The function's execution role needs permission to read the stream and, because the command below sets a failure destination, [`sqs:SendMessage` on that queue](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html).
 
 ```bash
 aws lambda create-event-source-mapping \
@@ -204,7 +204,7 @@ The adapter lets an application read the stream with the Kinesis Client Library 
 - **Search indexing:** A Lambda function copies changes into Amazon OpenSearch Service, which gives users full-text search that DynamoDB does not offer natively.
 - **Aggregations:** A consumer keeps running totals, such as orders per customer, so the application avoids expensive table scans.
 - **Audit trails:** Old and new images are written to Amazon S3, where they outlive the 24-hour window.
-- **Archiving expired items:** TTL deletes carry a `userIdentity` value of `dynamodb.amazonaws.com`, so a filter can send only expired items to cheaper storage.
+- **Archiving expired items:** TTL deletes carry a `userIdentity` with `type` set to `Service` and `principalId` set to `dynamodb.amazonaws.com`, so [a filter on those two fields](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/time-to-live-ttl-streams.html) can send only expired items to cheaper storage.
 - **Analytics pipelines:** Changes flow into a data lake or warehouse, which keeps analytical queries away from the production table.
 
 ## DynamoDB Streams Limitations and Best Practices
@@ -218,13 +218,15 @@ The main limitations are short retention, a low reader limit, and the lack of a 
 | No history from before the stream was enabled | Load existing items with a table export or scan, then apply stream changes |
 | View type is fixed | Choose `NEW_AND_OLD_IMAGES` if future needs are unclear |
 
+Sources: [DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html), [DynamoDB quotas](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Limits.html) (checked Dec 2026).
+
 A few habits also prevent the most common production problems:
 
 - **Make consumers idempotent.** The stream has no duplicates, but Lambda processes events at least once, so the same record can reach the function again after a failure.
 - **Limit retries.** By default, Lambda retries a failed batch until its records expire, which means one bad record can block its shard for up to a day. A retry limit and a failure destination keep the shard moving.
 - **Filter events early.** A pattern such as `{"eventName": ["INSERT"]}` stops irrelevant records from invoking the function, which lowers cost.
 - **Avoid loops.** A function that writes back to its own source table creates new stream records and can trigger itself again.
-- **Raise parallelism before adding consumers.** `ParallelizationFactor` allows up to 10 concurrent batches per shard while keeping per-item order.
+- **Raise parallelism before adding consumers.** `ParallelizationFactor` allows [up to 10 concurrent batches per shard](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html) (checked Dec 2026) while keeping per-item order.
 
 ## Conclusion
 
@@ -237,10 +239,10 @@ The same CDC approach applies to other databases. For teams that also run Postgr
 ## Frequently Asked Questions
 
 <Faq showHeading={false} data={[
-{question:"Q1. How much does DynamoDB Streams cost?", answer:<>Enabling a stream is free, and so are reads made by Lambda, although Lambda invocations are billed as usual. Other consumers pay per <code>GetRecords</code> call after the first 2.5 million each month in a Region.</>},
-{question:"Q2. How long does DynamoDB Streams retain data?", answer:"Records are kept for 24 hours, and this cannot be extended. Kinesis Data Streams for DynamoDB supports retention of up to one year."},
+{question:"Q1. How much does DynamoDB Streams cost?", answer:<>Each <code>GetRecords</code> call is <a href={"https://aws.amazon.com/dynamodb/pricing/on-demand/"}>billed as a stream read request</a> (checked Dec 2026). <a href={"https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CostOptimization_StreamsUsage.html"}>Reads made by Lambda are free, and other consumers get the first 2.5 million each month in a Region free</a> (checked Dec 2026), although Lambda invocations are billed as usual.</>},
+{question:"Q2. How long does DynamoDB Streams retain data?", answer:<>Records are kept for <a href={"https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html"}>24 hours</a> (checked Dec 2026), and this cannot be extended. Kinesis Data Streams for DynamoDB supports <a href={"https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/streamsmain.html"}>retention of up to one year</a> (checked Dec 2026).</>},
 {question:"Q3. Does DynamoDB Streams guarantee ordering?", answer:"Yes, for changes to the same item. There is no guaranteed order across different items."},
-{question:"Q4. Can DynamoDB Streams trigger more than one Lambda function?", answer:"Yes. Up to two functions can read the same shard on a single-Region table, while AWS recommends one for global tables."}
+{question:"Q4. Can DynamoDB Streams trigger more than one Lambda function?", answer:<>Yes. <a href={"https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Limits.html"}>Up to two functions can read the same shard</a> on a single-Region table, while AWS recommends one for global tables (checked Dec 2026).</>}
 ]} />
 
 <BlogCTA />
