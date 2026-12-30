@@ -1,0 +1,256 @@
+---
+slug: databricks-autoloader
+title: "Databricks Auto Loader: Architecture, Features & How It Works"
+description: "Learn how Databricks Auto Loader works, explore its architecture, schema inference, schema evolution, file notification modes, and best practices for incremental data ingestion."
+authors: [anshika]
+tags: [databricks, spark, data-ingestion, schema-evolution, delta-lake, lakehouse, data-engineering]
+image: /img/blog/cover/databricks-autoloader-cover.webp
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/databricks-autoloader.json';
+
+![Databricks Auto Loader: Architecture, Features & How It Works cover](/img/blog/cover/databricks-autoloader-cover.webp)
+
+<TLDR title='Key takeaways'>
+
+Databricks Auto Loader loads new files from cloud storage into tables and remembers which files it has already processed. It runs on Spark Structured Streaming through a source called `cloudFiles`.
+
+For most production workloads, a good starting setup is file events for discovery, one checkpoint per stream, and a job with automatic retries.
+
+- **There are two ways to find files.** Directory listing is the default, while Databricks recommends file notification for most workloads.
+- **New columns stop the stream by default.** The new schema is saved, and a restart continues with it.
+- **It tracks files, not rows.** Duplicate rows still need to be removed downstream.
+- **The checkpoint is the memory of the stream.** Losing it means processing the source from the beginning.
+- **It runs only on Databricks.** Pipelines built on `cloudFiles` need a rewrite for open-source Spark.
+
+</TLDR>
+
+Loading files from cloud storage sounds simple until the second run. The job now has to work out which files are new, what to do when a column appears that was not there yesterday, and how to recover if it failed halfway through.
+
+Databricks Auto Loader handles that bookkeeping. This guide explains how it finds files, tracks them, and adapts to schema changes, along with the settings that matter most in production.
+
+## What Is Databricks Auto Loader?
+
+**Databricks Auto Loader is a file ingestion feature that incrementally processes new files as they arrive in cloud object storage and loads them into tables.** It is built on Apache Spark Structured Streaming and is used through a source called `cloudFiles`.
+
+[Auto Loader reads from](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/) Amazon S3, Azure Data Lake Storage, Google Cloud Storage, and Unity Catalog volumes. It supports JSON, CSV, XML, Parquet, Avro, ORC, text, and binary files.
+
+It can also process files that already exist in a directory, so the same pipeline covers both the initial load and everything that arrives later.
+
+## How Does Auto Loader Work?
+
+Auto Loader repeats the same cycle each time a stream runs:
+
+1. **Discover:** It looks for files in the source path, either by listing the directory or by reading file events.
+2. **Record:** It saves the metadata of each discovered file in a key-value store called RocksDB, which lives in the stream's checkpoint.
+3. **Read:** It groups new files into a micro-batch and reads them with the known or inferred schema.
+4. **Write:** It writes the batch to the target table and commits the progress to the checkpoint.
+
+Because progress is stored in the checkpoint, a failed stream resumes from where it stopped. Combined with a Delta Lake target, this gives exactly-once processing, which means a file is not loaded twice after a restart.
+
+A minimal pipeline in Python looks like this:
+
+```python
+(spark.readStream
+  .format("cloudFiles")
+  .option("cloudFiles.format", "json")
+  .option("cloudFiles.schemaLocation", "/Volumes/main/ops/checkpoints/orders")
+  .load("s3://company-landing/orders/")
+  .writeStream
+  .option("mergeSchema", "true")
+  .option("checkpointLocation", "/Volumes/main/ops/checkpoints/orders")
+  .trigger(availableNow=True)
+  .toTable("main.bronze.orders"))
+```
+
+The `availableNow` trigger processes everything that is waiting and then stops, so this code behaves like a batch job while keeping the state of a stream. The `mergeSchema` option lets the target table accept new columns when Auto Loader evolves the schema.
+
+## Databricks Auto Loader Architecture
+
+Auto Loader sits between cloud storage and the target table, and it keeps its state outside both of them.
+
+Files land in a storage path. A discovery layer identifies the new ones, and the `cloudFiles` source turns them into micro-batches. Structured Streaming then runs those batches and writes the results, usually to a bronze Delta table.
+
+![Databricks Auto Loader architecture: cloud storage, file discovery, cloudFiles stream, bronze table, and checkpoint](/img/blog/2026/31/databricks-autoloader-architecture.webp)
+
+The checkpoint supports the whole flow. It holds the list of discovered files, the stream's progress, and, in most setups, the schema history. Losing the checkpoint means losing the record of what has been processed, so it deserves the same care as the data.
+
+## Key Components of Auto Loader
+
+| Component | What it does |
+| --- | --- |
+| `cloudFiles` source | The Structured Streaming source that reads new files |
+| File discovery | Finds new files through directory listing or file notifications |
+| Checkpoint and RocksDB | Track discovered files and stream progress |
+| Schema location | Stores the inferred schema and its version history in a `_schemas` directory |
+| Rescued data column | Keeps values that did not fit the schema in `_rescued_data` |
+| Trigger | Decides whether the stream runs continuously, on a schedule, or when files arrive |
+
+## File Detection and Discovery Modes
+
+**Auto Loader has two ways to detect files: directory listing, which is the default, and file notification, which Databricks recommends for most workloads.** File notification can run on managed file events or on the older classic setup, so teams choose from three options in practice.
+
+| Mode | Setup effort | Scale | Relative cost | Best fit |
+| --- | --- | --- | --- | --- |
+| Directory listing | None | Limited by directory size | Highest, due to list calls | Small directories and one-time backfills |
+| File events | Low, one-time permissions | Millions of files per hour | Lowest | Most production workloads |
+| Classic notifications | High | Millions of files per hour | Medium | When file events are unavailable |
+
+*Source: [Databricks Auto Loader best practices](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/best-practices) (checked Dec 2026)*
+
+![Directory listing compared with file notification in Databricks Auto Loader](/img/blog/2026/31/databricks-autoloader-file-detection.webp)
+
+### Directory listing
+
+Auto Loader lists the input path and compares the result with the files it already knows. No extra permissions are needed beyond storage access, but every run has to look through the directory again, so cost and time grow with the number of files in it.
+
+### File notification with file events
+
+Cloud storage publishes an event when a file arrives, and a Databricks-managed service caches that metadata. Auto Loader then reads the cache and skips the listing step. One queue serves the whole external location, and the mode is enabled with one option:
+
+```python
+.option("cloudFiles.useManagedFileEvents", "true")
+```
+
+The first run still performs a full listing. Streams should also [run at least once every seven days](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/file-events-explained) (checked Dec 2026), because the saved read position expires after that and triggers another full listing.
+
+### Classic file notification
+
+Each stream gets its own notification subscription and queue. This setup works at scale, although it requires more permissions and can run into the cloud provider's limit on notifications per bucket.
+
+## Schema Inference and Schema Evolution
+
+Schema inference works out the columns on the first run, while schema evolution decides what happens when those columns change later.
+
+### How schema inference works
+
+Auto Loader [samples the first 50 GB or 1,000 files it discovers, whichever limit comes first](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema) (checked Dec 2026). For JSON, CSV, and XML, it reads every column as a string by default, since text formats do not carry data types. Setting `cloudFiles.inferColumnTypes` to `true` asks it to infer types from the sample. Parquet and Avro files already include types, so those are used directly.
+
+When only a few columns need a fixed type, schema hints are easier than writing out the full schema:
+
+```python
+.option("cloudFiles.schemaHints", "order_id BIGINT, amount DECIMAL(18,2)")
+```
+
+### Schema evolution modes
+
+The `cloudFiles.schemaEvolutionMode` option controls the response to new columns:
+
+| Mode | What happens when a new column appears |
+| --- | --- |
+| `addNewColumns` | The stream stops, the column is added to the schema, and a restart continues with it |
+| `addNewColumnsWithTypeWidening` | Same as above, and supported types are also widened, such as `int` to `long` (Public Preview) |
+| `rescue` | The stream continues, and new columns go to the rescued data column |
+| `failOnNewColumns` | The stream stops until the schema is updated or the file is removed |
+| `none` | New columns are ignored |
+
+![How four Auto Loader schema evolution modes respond to a new column](/img/blog/2026/31/databricks-autoloader-schema-evolution.webp)
+
+The default is `addNewColumns`, unless a schema is provided, in which case it is [`none`](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema) (checked Dec 2026).
+
+The default mode surprises many teams, because a failure is part of the design. The stream stops with an `UnknownFieldException`, saves the new schema, and works after a restart. Running it in a job with automatic retries turns that stop into a short pause.
+
+## Incremental Data Ingestion with Auto Loader
+
+Incremental ingestion means each run processes only what has arrived since the last one. Auto Loader does this at the file level, so a directory with five million old files and 200 new ones results in 200 files being read.
+
+Three behaviors are worth knowing before relying on it:
+
+- **Files are treated as immutable.** By default, a file that has been processed is not read again, even if its content changes. The `cloudFiles.allowOverwrites` option changes this, although it can introduce duplicates that the pipeline must handle.
+- **Order is not guaranteed.** Files may be discovered or processed out of sequence, so an upsert should compare event timestamps and not depend on arrival order.
+- **It tracks files, not rows.** If a source system exports a full snapshot every day, Auto Loader loads every row in each snapshot. Removing duplicates remains a downstream step.
+
+## Auto Loader with Structured Streaming
+
+Auto Loader is a Structured Streaming source, so it uses the same checkpoints, triggers, and output options as any other Spark stream. The trigger has the largest effect on latency and cost:
+
+| Trigger choice | Behavior | When to use it |
+| --- | --- | --- |
+| File arrival trigger | A job starts when new files land | Default choice, paired with file events |
+| `availableNow` on a schedule | Processes the backlog, then stops | Hourly or daily loads |
+| `processingTime` interval | Compute stays on and starts a micro-batch at each interval | Low-latency needs |
+
+Teams that do not want to manage checkpoints can use Auto Loader inside Lakeflow pipelines, which handle the schema location and checkpoint automatically:
+
+```sql
+CREATE OR REFRESH STREAMING TABLE bronze_orders
+AS SELECT *, _metadata.file_path AS source_file
+FROM STREAM read_files(
+  's3://company-landing/orders/',
+  format => 'json'
+);
+```
+
+Databricks recommends Lakeflow pipelines for most production ingestion, and Structured Streaming when a team needs full control.
+
+## Auto Loader vs. Traditional Spark File Ingestion
+
+**A plain `spark.read` job loads whatever is in a path, while Auto Loader loads only files it has not seen before.** The open-source Structured Streaming file source falls in between, since it tracks files but offers fewer features for discovery and schema changes.
+
+| Capability | `spark.read` batch | Structured Streaming file source | Auto Loader |
+| --- | --- | --- | --- |
+| Tracks processed files | No, custom code needed | Yes | Yes |
+| File discovery | Lists the path | Lists the path | Lists the path or reads file events |
+| Schema changes | Handled manually | Handled manually | Inference, evolution, and rescue |
+| Recovery after failure | Custom logic | Checkpoint | Checkpoint |
+| Availability | Any Spark platform | Any Spark platform | Databricks only |
+
+The last row matters. Auto Loader is [a Databricks feature](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/), and [open-source Spark's built-in sources](https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html#input-sources) do not include `cloudFiles` (checked Dec 2026), so a pipeline built on it has to be rewritten to run on open-source Spark. A plain batch read is still reasonable for a one-time load or a small directory that is replaced in full each time.
+
+## Handling Failed Records and Data Quality
+
+Bad data arrives in two forms, and Auto Loader has a separate column for each:
+
+- **`_rescued_data`** holds values that were readable but did not match the schema, such as an unexpected column, a wrong type, or a different letter case. It is added automatically when Auto Loader infers the schema.
+- **`_corrupt_record`** holds rows that could not be parsed at all, such as broken JSON. It is enabled with the `columnNameOfCorruptRecord` option, which Databricks recommends over the older `badRecordsPath`.
+
+Neither column helps if nobody looks at it. A simple check is to alert when either one is not null, send those rows to a quarantine table, and let clean rows continue. Adding `_metadata.file_path` to the bronze table also shows which file caused the problem.
+
+## Auto Loader Performance Optimization
+
+Most performance work comes down to finding files faster and controlling the size of each batch.
+
+- **Use file events:** Avoiding repeated directory listings is usually the largest saving in both time and storage API cost.
+- **Tune batch size:** Auto Loader processes up to [1,000 files per micro-batch by default](https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/production) (checked Dec 2026). `cloudFiles.maxFilesPerTrigger` sets a hard limit on files, while `cloudFiles.maxBytesPerTrigger` sets a soft limit on data volume.
+- **Clean up the source:** `cloudFiles.cleanSource` can archive or delete processed files, which keeps listings short. It should not be used when other jobs read the same path.
+- **Keep the runtime current:** Databricks Runtime 15.4 LTS and later start high-volume streams faster, because they do not wait for the full RocksDB state to download.
+- **Watch the backlog:** `numFilesOutstanding` and `numBytesOutstanding` show whether the stream is keeping up.
+
+## Auto Loader Best Practices
+
+1. **Give every stream its own checkpoint**, and store it away from the source directory.
+2. **Never apply a storage lifecycle policy to a checkpoint.** Deleted checkpoint files corrupt the stream state and force a restart from the beginning.
+3. **Choose the evolution mode on purpose.** Exploratory data suits `addNewColumns`, while a table with a strict contract suits `failOnNewColumns`.
+4. **Keep bronze close to the source.** Load raw data first, then clean and deduplicate it in silver tables.
+5. **Set `cloudFiles.maxFileAge` carefully.** It limits state growth in long-running streams, but a low value can cause files to be missed or loaded twice. Databricks suggests 90 days as a conservative setting.
+6. **Run inside a job with retries**, so schema changes do not need a manual restart.
+
+## Common Auto Loader Challenges
+
+| Problem | Likely cause | Fix |
+| --- | --- | --- |
+| Stream stops with `UnknownFieldException` | A new column arrived in `addNewColumns` mode | Restart the stream, or configure job retries |
+| Runs get slower over time | Directory listing on a growing path | Move to file events or archive old files |
+| Updated files are not reloaded | Processed files are treated as immutable | Write new files with new names, or allow overwrites and deduplicate |
+| Every column is a string | Default inference for text formats | Enable `inferColumnTypes` or add schema hints |
+| Values are missing from a column | Type mismatch sent them to `_rescued_data` | Query the rescued column and correct the type |
+| Data is reprocessed from the start | The checkpoint was deleted or changed | Protect the checkpoint and keep its path stable |
+
+## Conclusion
+
+Databricks Auto Loader replaces custom file tracking with a managed source that remembers what it has read and adapts when the data changes. A sound starting point is file events for discovery, a separate checkpoint for each stream, and alerts on rescued or corrupt records.
+
+Auto Loader works on files, so data in an operational database has to be exported first. For PostgreSQL, MySQL, and MongoDB, [OLake Go](/docs/) offers an open-source route that replicates changes directly into Apache Iceberg tables, while OLake Fusion handles maintenance such as compaction on those tables.
+
+<Quiz {...quiz} />
+
+## Frequently Asked Questions
+
+<Faq showHeading={false} data={[
+{question:"Q1. What does Auto Loader do in Databricks?", answer:"It detects new files in cloud storage, processes each one once, and loads the data into a table while tracking progress in a checkpoint."},
+{question:"Q2. What are the limitations of Auto Loader?", answer:<>It is <a href={"https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/"}>a Databricks feature</a> that <a href={"https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html#input-sources"}>open-source Spark does not include</a> (checked Dec 2026). It also does not guarantee file order, does not reprocess changed files by default, and tracks files and not rows, so duplicate records need separate handling.</>},
+{question:"Q3. Is Auto Loader batch or streaming?", answer:<>It is a streaming source that can run either way. The <code>availableNow</code> trigger processes all waiting files and stops, which suits scheduled batch jobs.</>}
+]} />
+
+<BlogCTA />
