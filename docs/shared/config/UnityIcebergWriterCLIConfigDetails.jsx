@@ -119,6 +119,18 @@ const FIELDS = [
     description:
       'Writes data and delete files using Apache Arrow based writer and registers them in Iceberg.',
   },
+  {
+    id: 'write-properties',
+    authTypes: AUTH_ALL,
+    parameter: 'write_properties',
+    sample: '{"write.parquet.compression-codec": "zstd"}',
+    description: (
+      <>
+        Iceberg write properties for every table this destination writes. Does not work if <code>arrow_writes</code> is{' '}
+        <code>true</code>. See <a href="/docs/writers/iceberg/write-properties">Write Properties</a>.
+      </>
+    ),
+  },
 ];
 
 function getVisibleFields(authType) {
