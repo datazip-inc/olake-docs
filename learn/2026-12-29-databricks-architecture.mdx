@@ -1,0 +1,283 @@
+---
+slug: databricks-architecture
+title: "Databricks Architecture: Components, Layers & How It Works"
+description: "Explore Databricks architecture, its core components, lakehouse design, compute layers, Delta Lake, and how it supports scalable data engineering, analytics, and AI workloads."
+authors: [anshika]
+tags: [databricks, data-architecture, lakehouse, delta-lake, spark, catalogs, data-engineering]
+image: /img/blog/cover/databricks-architecture-cover.webp
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/databricks-architecture.json';
+
+![Databricks Architecture: Components, Layers & How It Works cover](/img/blog/cover/databricks-architecture-cover.webp)
+
+<TLDR title='Key takeaways'>
+
+Databricks separates a control plane, which Databricks manages, from a compute plane, where data is processed. The data stays in cloud object storage, and Unity Catalog controls access to it.
+
+The main decision is where compute runs. Serverless suits most work, while classic compute suits teams that must keep processing inside their own cloud account.
+
+- **Storage and compute are independent.** Teams can share tables without copying them.
+- **Delta Lake is the default table format.** It adds transactions and version history to Parquet files, and Apache Iceberg is supported too.
+- **Unity Catalog uses three levels.** A table name follows the pattern `catalog.schema.table`.
+- **Medallion architecture is optional.** Databricks recommends bronze, silver, and gold layers but does not require them.
+- **Cost needs limits.** Auto-termination, compute policies, and budgets prevent idle clusters from adding to the bill.
+
+</TLDR>
+
+Databricks runs data pipelines, dashboards, and machine learning models on the same copy of the data. That is convenient for users, but it raises practical questions for the people who set it up: where the data lives, which account the servers run in, and who controls access.
+
+The answers come from the architecture. This guide goes through each layer, from the control plane to Delta Lake and Unity Catalog, and explains the choices that affect security, cost, and performance.
+
+## What Is Databricks Architecture?
+
+**Databricks architecture is a lakehouse design that separates a Databricks-managed control plane from the compute plane that processes data, with the data itself kept in cloud object storage.** Unity Catalog governs access across all of it.
+
+The platform runs on AWS, Microsoft Azure, and Google Cloud. Service names differ slightly between them, but the structure is the same.
+
+Storage and compute are independent, which has two effects. Several teams can use the same tables without copying them, and compute can be resized or shut down without touching the data.
+
+## How Does Databricks Architecture Work?
+
+A single query shows how the layers cooperate:
+
+1. A user runs a query from a notebook, dashboard, or external tool.
+2. The control plane authenticates the user and passes the request to compute.
+3. Unity Catalog checks whether the user may read the table.
+4. Compute reads the required files from cloud storage and processes them in parallel.
+5. The result goes back to the user, and any new data is written to storage as a new table version.
+
+The control plane coordinates this work, while the heavy processing takes place in the compute plane.
+
+## Key Components of Databricks Architecture
+
+| Layer | Component | Role |
+| --- | --- | --- |
+| Interface | Workspace | Notebooks, jobs, dashboards, and SQL editor |
+| Governance | Unity Catalog | Permissions, lineage, and data discovery |
+| Orchestration | Lakeflow Jobs and pipelines | Scheduling, dependencies, and data transformation |
+| Processing | Apache Spark and Photon | Distributed data processing and query execution |
+| Table format | Delta Lake, with Apache Iceberg support | Transactions and table history on top of files |
+| Storage | Amazon S3, Azure Data Lake Storage, or Google Cloud Storage | Holds the data files |
+
+## Databricks Lakehouse Architecture
+
+A lakehouse combines the low-cost, open storage of a data lake with the transactions and governance of a data warehouse. It addresses a common problem, where companies keep raw files in a lake, copy some of them into a warehouse, and then maintain two systems that slowly drift apart.
+
+In Databricks, the lakehouse has three foundations:
+
+- **Open storage:** Data sits in object storage as Parquet files.
+- **A transactional table layer:** Delta Lake adds reliable updates, deletes, and version history.
+- **One governance layer:** Unity Catalog applies the same permissions whether a table is read by a SQL query, a Python job, or a model.
+
+Because all workloads read the same tables, a dashboard and a machine learning model can work from identical data.
+
+## Databricks Control Plane vs. Data Plane
+
+**The control plane contains the backend services that Databricks manages, while the data plane, now called the compute plane in Databricks documentation, is where data is processed.** The control plane always runs in the Databricks account. The location of the compute plane depends on the compute type.
+
+![Databricks control plane, serverless compute plane, classic compute plane, and cloud storage](/img/blog/2026/31/databricks-architecture-planes.webp)
+
+| Aspect | Control plane | Classic compute plane | Serverless compute plane |
+| --- | --- | --- | --- |
+| Runs in | Databricks account | Customer's cloud account | Databricks account |
+| Contains | Web application and backend services | Clusters and classic SQL warehouses | Serverless jobs, notebooks, and SQL warehouses |
+| Managed by | Databricks | Customer configures, Databricks launches | Databricks |
+| Network | Databricks network | Customer's virtual network | Isolated network boundary per workspace |
+
+*Source: [Databricks high-level architecture](https://docs.databricks.com/aws/en/getting-started/high-level-architecture)*
+
+This difference often decides the outcome of a security review. Classic compute keeps processing inside the customer's own network, whereas serverless compute removes cluster management but processes data in an environment that Databricks operates.
+
+### When to choose classic or serverless compute
+
+Serverless is a good default when a team wants quick startup and has no special requirements for the environment. Work that comes in short bursts benefits the most, since there is no cluster to keep running between jobs.
+
+Classic compute is the better choice in three situations:
+
+- Security rules require processing to stay inside the company's own cloud account.
+- Jobs need specific instance types, custom libraries at the system level, or older Spark APIs such as RDDs.
+- Compute has to reach private systems through a network the company already manages.
+
+Many organizations use both, with serverless for SQL and routine jobs and classic compute for the exceptions.
+
+## Databricks Workspace Architecture
+
+The account is the top level of the hierarchy. It handles identity, billing, and the creation of workspaces, and one account can contain many workspaces and several Unity Catalog metastores.
+
+A workspace is the environment where people work. It holds notebooks, jobs, dashboards, and compute settings, and it comes in two types:
+
+- **Classic workspaces** use a storage bucket in the customer's cloud account for workspace data, such as notebook revisions, job results, and logs.
+- **Serverless workspaces** use default storage managed by Databricks, and they can still connect to the customer's own storage.
+
+The storage of a classic workspace should never be edited or deleted by hand, since Databricks warns that the workspace may become unrecoverable.
+
+Many companies create separate workspaces for development, staging, and production. Others separate them by business unit. In both cases, Unity Catalog can share governed data between workspaces in the same region.
+
+## Databricks Compute Architecture
+
+Databricks compute is based on Apache Spark's distributed model. A driver node plans the work and divides it into tasks, and worker nodes run those tasks in parallel.
+
+The platform packages that model in several forms:
+
+| Compute type | Best for |
+| --- | --- |
+| Serverless compute | Most notebooks, jobs, and pipelines |
+| SQL warehouse | SQL queries, dashboards, and BI tools |
+| Classic jobs compute | Automated jobs that need custom cluster settings |
+| Classic all-purpose compute | Interactive work that needs features serverless does not support |
+
+[Databricks recommends serverless](https://docs.databricks.com/aws/en/compute/choose-compute) for most workloads because it starts faster and scales automatically. It also advises against running scheduled jobs on all-purpose compute, which is meant for interactive use and is a common source of unnecessary cost.
+
+Photon, a query engine built by Databricks, can speed up SQL and DataFrame operations without code changes.
+
+## Delta Lake Architecture in Databricks
+
+Delta Lake is the default table format in Databricks. A Delta table consists of two parts:
+
+- **Parquet data files** that store the rows.
+- **A transaction log**, kept in the `_delta_log` directory, that records every change to the table.
+
+The log makes the table reliable. A write becomes visible only after its commit is recorded, so readers never see a half-finished update. The log also enables time travel, which means querying an earlier version of the table, for as long as the older files are retained.
+
+Two features reduce manual maintenance:
+
+- **Liquid clustering** organizes data by chosen columns and is [recommended over partitioning and Z-ordering](https://docs.databricks.com/aws/en/delta/best-practices).
+- **Predictive optimization** runs maintenance tasks, such as `OPTIMIZE` and `VACUUM`, on Unity Catalog managed tables.
+
+Databricks also [supports Apache Iceberg tables](https://docs.databricks.com/aws/en/iceberg/), both managed in Unity Catalog and connected from external catalogs such as AWS Glue. This gives teams with several query engines another way to share data.
+
+## Unity Catalog Architecture
+
+Unity Catalog is the governance layer for tables, files, models, and functions. Its top-level container is the metastore, and an account [has one metastore per region](https://docs.databricks.com/aws/en/data-governance/unity-catalog/best-practices) (checked Dec 2026) that all workspaces in that region can share.
+
+Inside the metastore, data follows a three-level namespace:
+
+1. **Catalog**, often used for an environment or business unit
+2. **Schema**, which groups related objects
+3. **Object**, such as a table, view, volume, function, or model
+
+![Unity Catalog hierarchy from metastore to catalog, schema, and object](/img/blog/2026/31/databricks-architecture-unity-catalog.webp)
+
+A full table name therefore looks like `prod.sales.orders`. Permissions can be granted at any level and pass down to the objects below it:
+
+```sql
+GRANT USE CATALOG ON CATALOG prod TO `analysts`;
+GRANT USE SCHEMA, SELECT ON SCHEMA prod.sales TO `analysts`;
+```
+
+Tables are either managed or external. Unity Catalog controls the full lifecycle and storage layout of managed tables, which Databricks recommends for most cases. For external tables, it governs access while the customer remains responsible for the files.
+
+## Databricks Data Processing Workflow
+
+A typical pipeline has four stages:
+
+1. **Ingest:** [Auto Loader](/learn/databricks-autoloader/) reads new files from cloud storage, Lakeflow Connect brings in data from databases and applications, and Structured Streaming reads from sources such as Apache Kafka.
+2. **Transform:** Spark jobs, SQL, or declarative pipelines clean and join the data.
+3. **Orchestrate:** Lakeflow Jobs runs each step in order, handles retries, and sends alerts.
+4. **Serve:** Dashboards, applications, and models read the finished tables.
+
+Batch and streaming use the same tables, so a streaming job can write to a table while analysts query it.
+
+### Example: an online store
+
+Suppose an online store wants an hourly sales dashboard. Order files arrive in cloud storage every few minutes, and Auto Loader adds them to a raw orders table. A pipeline removes duplicates, checks that each order has a valid customer, and joins the result with product data.
+
+A final step calculates revenue by region and product. Lakeflow Jobs runs the sequence each hour and alerts the team if a step fails, while a SQL warehouse serves the dashboard. The data science team can train a demand forecast on the same cleaned table, without a separate export or a second copy of the orders.
+
+## Medallion Architecture in Databricks
+
+**Medallion architecture organizes data into bronze, silver, and gold layers, with quality improving at each step.** Databricks recommends the pattern but does not require it.
+
+![Medallion architecture in Databricks with bronze, silver, and gold layers](/img/blog/2026/31/databricks-architecture-medallion.webp)
+
+| Layer | Contents | Typical users |
+| --- | --- | --- |
+| Bronze | Raw data, close to its source format | Data engineers |
+| Silver | Validated, cleaned, and joined data | Data engineers, analysts, and data scientists |
+| Gold | Aggregated tables modeled for the business | Analysts, executives, and applications |
+
+Keeping raw data in bronze has a practical benefit. If a transformation turns out to be wrong, the silver and gold tables can be rebuilt without going back to the source system. For the same reason, Databricks [advises against writing to silver directly from ingestion](https://docs.databricks.com/aws/en/lakehouse/medallion).
+
+## Databricks SQL and Query Execution
+
+Databricks SQL is the data warehousing side of the platform. Queries run on SQL warehouses, which are compute resources tuned for analytics and BI tools.
+
+A query passes through these steps:
+
+1. The query is parsed, and Unity Catalog confirms permissions.
+2. The optimizer uses table statistics to choose a plan.
+3. File statistics in the table's metadata show which files cannot contain matching rows, and those files are skipped.
+4. Photon processes the remaining files in parallel.
+5. Results are returned and may be cached for repeated queries.
+
+Step 3 often has the largest effect on speed. A query with a filter on a clustered column might read a small share of the table, while the same query on badly organized data reads nearly all of it.
+
+## Databricks Architecture for Machine Learning and AI
+
+Machine learning uses the same storage and governance as the rest of the platform, so training data does not have to be exported to another system. The [main components](https://docs.databricks.com/aws/en/machine-learning/) follow the life of a model:
+
+- **Feature Store** manages reusable features for training and real-time use.
+- **MLflow** tracks experiments, parameters, and results.
+- **Models in Unity Catalog** stores model versions with the same access controls as tables.
+- **Model Serving** deploys custom models and large language models as REST endpoints.
+- **AI Search**, which some documentation still calls Vector Search, retrieves relevant documents for applications such as retrieval-augmented generation (RAG).
+
+Shared governance also makes auditing easier, because lineage can link a model to the tables it was trained on.
+
+## Databricks vs. Traditional Data Warehouse Architecture
+
+The main difference is where data lives and how many kinds of work can use it directly.
+
+| Factor | Databricks lakehouse | Traditional data warehouse |
+| --- | --- | --- |
+| Storage | Open formats in cloud object storage | Usually a proprietary internal format |
+| Data types | Structured, semi-structured, and unstructured | Mainly structured |
+| Storage and compute | Separate | Often coupled in older systems |
+| Main languages | SQL, Python, Scala, and R | SQL |
+| Machine learning | Runs on the same platform | Often needs data exported |
+| Administration | More options to configure | Usually simpler for SQL-only work |
+
+The gap has narrowed, since many cloud warehouses now separate storage from compute and support open table formats. A team that only runs SQL reports on structured data may still find a warehouse easier to operate. Databricks is a stronger fit when data engineering, analytics, and machine learning share the same data.
+
+## Databricks Architecture Best Practices
+
+1. **Design Unity Catalog first.** Catalog and schema names are hard to change once hundreds of jobs depend on them.
+2. **Grant access to groups, not individuals.** Permissions then stay correct as people join or change teams.
+3. **Use managed tables by default.** They receive automatic maintenance that external tables do not.
+4. **Match compute to the workload.** Use serverless or jobs compute for scheduled work and SQL warehouses for BI.
+5. **Set limits on compute.** Auto-termination, compute policies, and budgets prevent idle clusters from running all weekend.
+6. **Separate production from development.** Service principals should own production jobs, so a pipeline does not break when an employee leaves.
+7. **Deploy through version control.** Git and automated deployment make changes reviewable and repeatable.
+
+## Databricks Architecture Challenges
+
+| Challenge | Why it happens | How to reduce it |
+| --- | --- | --- |
+| Unpredictable cost | Many users can start compute, and classic compute adds separate cloud charges | Budgets, tags, policies, and auto-termination |
+| Too many options | Several compute types and pipeline tools overlap | A short internal standard for common workloads |
+| Small files | Frequent small writes create many files | Predictive optimization or scheduled `OPTIMIZE` |
+| Network setup | Classic compute runs in the customer's virtual network | Early involvement from cloud and security teams |
+| Platform dependence | Notebooks, jobs, and some features are specific to Databricks | Open table formats and portable SQL or Spark code |
+
+Platform dependence is worth a closer look. The data files are open, but orchestration, permissions, and notebooks still take effort to move. Storing data in a format that several engines can read keeps more options available.
+
+## Conclusion
+
+Databricks architecture is easier to understand as a few separate decisions. The control plane coordinates, the compute plane processes, Delta Lake keeps tables reliable, and Unity Catalog decides who can see what. Most design work involves choosing where compute runs and how data is organized and governed.
+
+The quality of the platform also depends on the data that reaches it. For teams building on open tables, [OLake Go](/docs/) replicates databases such as PostgreSQL, MySQL, and MongoDB into Apache Iceberg, and OLake Fusion compacts and maintains those tables.
+
+<Quiz {...quiz} />
+
+## Frequently Asked Questions
+
+<Faq showHeading={false} data={[
+{question:"Q1. Is Databricks just Apache Spark?", answer:"No. Spark is the processing engine at its core, while Databricks adds managed compute, Unity Catalog, SQL warehouses, orchestration, and machine learning tools."},
+{question:"Q2. Is Databricks a data lake or a lakehouse?", answer:"It is a lakehouse platform. Data stays in low-cost object storage like a data lake, while Delta Lake and Unity Catalog add warehouse-style transactions and governance."},
+{question:"Q3. Is Databricks an ETL platform?", answer:"ETL is one of its main uses, but the platform also covers data warehousing, streaming, machine learning, and AI applications."},
+{question:"Q4. Where does Databricks store data?", answer:"In cloud object storage. Classic workspaces use storage in the customer's own cloud account, while serverless workspaces can use Databricks-managed default storage or connect to the customer's storage."}
+]} />
+
+<BlogCTA />

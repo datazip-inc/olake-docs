@@ -1,0 +1,282 @@
+---
+slug: aws-data-pipeline
+title: "AWS Data Pipeline: Architecture, Features & Use Cases"
+description: "Learn how AWS Data Pipeline works, explore its architecture, components, workflow automation, and alternatives for building scalable data processing pipelines on AWS."
+authors: [anshika]
+tags: [comparison, aws, glue, etl, data-pipeline-tools, alternatives]
+image: /img/blog/cover/aws-data-pipeline-cover.webp
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/aws-data-pipeline.json';
+
+![AWS Data Pipeline: Architecture, Features & Use Cases cover](/img/blog/cover/aws-data-pipeline-cover.webp)
+
+<TLDR title='Key takeaways'>
+
+AWS Data Pipeline schedules batch jobs that move and transform data between AWS services and on-premises sources. It is in maintenance mode and closed to new customers, so new projects need another tool.
+
+AWS Glue suits serverless data processing, AWS Step Functions suits workflows across several AWS services, and Amazon MWAA suits teams that want Apache Airflow.
+
+- **Existing customers can keep using it.** The AWS developer guide lists no shutdown date.
+- **The service coordinates and does not process data.** Amazon EC2, Amazon EMR, or on-premises machines do the work.
+- **It is batch only.** The shortest schedule is 15 minutes.
+- **There is no console.** Pipelines are managed through the AWS CLI, an SDK, or the API.
+- **A migration starts with an inventory.** List every pipeline, remove the unused ones, and choose a target for each group.
+
+</TLDR>
+
+AWS Data Pipeline was one of the first managed services for scheduling data movement on AWS, and plenty of teams still have nightly jobs running on it. Anyone looking at it today, however, needs to know its status first.
+
+**AWS Data Pipeline is in maintenance mode and has been [closed to new customers since July 25, 2024](https://aws.amazon.com/blogs/big-data/migrate-workloads-from-aws-data-pipeline/).** Existing customers can continue to use it, but [AWS plans no new features or Regions](https://docs.aws.amazon.com/datapipeline/latest/DeveloperGuide/what-is-datapipeline.html) (checked Dec 2026) and points new workloads to AWS Glue, AWS Step Functions, or Amazon MWAA.
+
+This guide explains how the service works, which helps teams that maintain existing pipelines, and it covers what to use for a new project or a migration.
+
+## What Is AWS Data Pipeline?
+
+**AWS Data Pipeline is a web service that automates the movement and transformation of data between AWS services and on-premises sources on a defined schedule.** Users describe what should happen in a pipeline definition, and the service runs the steps, manages dependencies, and retries failures.
+
+The name causes some confusion, because "AWS data pipeline" can also mean any pipeline built on AWS, such as one that uses Amazon S3, AWS Glue, and Amazon Redshift. This article covers the specific service called AWS Data Pipeline.
+
+## Why Is AWS Data Pipeline Used?
+
+The service was designed for recurring batch work, where one step must finish before the next can start. Common use cases include:
+
+- **Backups:** Exporting Amazon DynamoDB tables to Amazon S3 on a schedule.
+- **Warehouse loads:** Copying files from Amazon S3 into Amazon Redshift.
+- **Log processing:** Archiving web server logs each day and running a weekly Amazon EMR job over them.
+- **Database copies:** Moving data from relational databases to Amazon S3 for analysis.
+- **On-premises jobs:** Running tasks on a company's own servers through an installed agent.
+
+The log example shows why dependencies matter. If the last day's logs arrive late, the weekly job waits for them and does not run on incomplete data.
+
+## How Does AWS Data Pipeline Work?
+
+A pipeline goes through five stages:
+
+1. **Define:** A JSON definition lists the data sources, activities, schedule, and compute resources.
+2. **Activate:** The definition is uploaded and validated, and the pipeline is turned on.
+3. **Schedule:** The service turns the definition into instances, which are individual tasks tied to a specific time.
+4. **Run:** An agent called Task Runner polls for tasks, performs them, and reports the result.
+5. **Retry or alert:** Failed tasks are attempted again up to a set limit, after which the pipeline can send a notification.
+
+The service itself does not process data. It coordinates the work, while Amazon EC2 instances, Amazon EMR clusters, or on-premises machines perform it.
+
+## AWS Data Pipeline Architecture
+
+The architecture separates the part that decides what to run from the part that runs it.
+
+- **Pipeline definition:** The user's instructions, written as JSON objects that refer to each other.
+- **AWS Data Pipeline web service:** Reads the definition, creates scheduled tasks, tracks dependencies, and records the outcome of each attempt.
+- **Task Runner:** Polls the service for work. It is installed automatically on resources the pipeline creates, and it can also be installed manually on other machines.
+- **Compute resources:** The EC2 instances or EMR clusters where the work takes place.
+- **Data stores:** The sources and destinations, such as Amazon S3, DynamoDB, Amazon Redshift, and SQL databases.
+
+Because Task Runner pulls its work, an on-premises machine only needs to reach the AWS endpoint. The service never has to open a connection into the company's network.
+
+![AWS Data Pipeline architecture: definition, web service, Task Runner, and data stores](/img/blog/2026/31/aws-data-pipeline-architecture.webp)
+
+## Key Components of AWS Data Pipeline
+
+Everything in a pipeline definition is an object, and [most objects belong to one of these types](https://docs.aws.amazon.com/datapipeline/latest/DeveloperGuide/dp-pipeline-objects.html):
+
+| Component | Purpose | Examples |
+| --- | --- | --- |
+| Data nodes | Where data comes from or goes | `S3DataNode`, `DynamoDBDataNode`, `RedshiftDataNode`, `SqlDataNode` |
+| Activities | The work to perform | `CopyActivity`, `EmrActivity`, `SqlActivity`, `ShellCommandActivity` |
+| Resources | The compute that runs an activity | `Ec2Resource`, `EmrCluster` |
+| Preconditions | Checks that must pass before an activity starts | `S3KeyExists`, `DynamoDBTableExists` |
+| Schedule | When and how often activities run | `Schedule` |
+| Actions | What happens after success, failure, or delay | `SnsAlarm`, `Terminate` |
+
+### Components, instances, and attempts
+
+These three terms appear throughout the logs, and they describe different stages of the same work:
+
+- A **component** is the design, such as "copy this file every day."
+- An **instance** is one scheduled occurrence, such as the copy for March 3.
+- An **attempt** is one try at that instance. A task that fails twice and then succeeds has one instance and three attempts.
+
+![How one AWS Data Pipeline component becomes several instances and attempts](/img/blog/2026/31/aws-data-pipeline-instances-attempts.webp)
+
+## How to Build an AWS Data Pipeline
+
+These steps apply only to accounts that already have access to the service. Console access [was removed on April 30, 2023](https://aws.amazon.com/blogs/big-data/introducing-on-demand-pipeline-execution-in-aws-data-pipeline), so pipelines are managed through the AWS CLI, an SDK, or the API.
+
+### Step 1: Create an empty pipeline
+
+```bash
+aws datapipeline create-pipeline \
+  --name daily-orders-copy \
+  --unique-id daily-orders-copy-001
+```
+
+The command returns a pipeline ID that starts with `df-`.
+
+### Step 2: Write the definition
+
+This example copies a file between two S3 locations once a day, using a temporary EC2 instance:
+
+```json
+{
+  "objects": [
+    {
+      "id": "Default",
+      "scheduleType": "cron",
+      "schedule": { "ref": "DailySchedule" },
+      "role": "DataPipelineDefaultRole",
+      "resourceRole": "DataPipelineDefaultResourceRole",
+      "pipelineLogUri": "s3://example-logs/pipeline/"
+    },
+    {
+      "id": "DailySchedule",
+      "type": "Schedule",
+      "period": "1 day",
+      "startAt": "FIRST_ACTIVATION_DATE_TIME"
+    },
+    {
+      "id": "SourceFile",
+      "type": "S3DataNode",
+      "filePath": "s3://example-source/orders.csv"
+    },
+    {
+      "id": "TargetFile",
+      "type": "S3DataNode",
+      "filePath": "s3://example-target/orders.csv"
+    },
+    {
+      "id": "CopyInstance",
+      "type": "Ec2Resource",
+      "terminateAfter": "1 hour"
+    },
+    {
+      "id": "CopyOrders",
+      "type": "CopyActivity",
+      "input": { "ref": "SourceFile" },
+      "output": { "ref": "TargetFile" },
+      "runsOn": { "ref": "CopyInstance" }
+    }
+  ]
+}
+```
+
+### Step 3: Upload and activate it
+
+```bash
+aws datapipeline put-pipeline-definition \
+  --pipeline-id df-EXAMPLE \
+  --pipeline-definition file://pipeline.json
+
+aws datapipeline activate-pipeline --pipeline-id df-EXAMPLE
+```
+
+The upload step reports validation errors and warnings, so problems with references or missing fields appear before anything runs.
+
+### Building a new pipeline without the service
+
+Accounts without access need a different tool, and [AWS suggests three](https://aws.amazon.com/blogs/big-data/migrate-workloads-from-aws-data-pipeline/):
+
+| Service | Choose it when |
+| --- | --- |
+| AWS Glue | The work is mostly serverless Spark or Python data processing |
+| AWS Step Functions | The workflow coordinates several AWS services |
+| Amazon MWAA | The team wants Apache Airflow, Python-based workflows, or portability |
+
+![Alternatives to AWS Data Pipeline: AWS Glue, AWS Step Functions, and Amazon MWAA](/img/blog/2026/31/aws-data-pipeline-alternatives.webp)
+
+## AWS Data Pipeline Scheduling and Automation
+
+The `Schedule` object sets the start time and the period. The shortest period is 15 minutes, which rules out near real-time work, and the longest is three years. All times are in UTC.
+
+The `scheduleType` field then decides how runs line up with that period:
+
+- **`cron`** runs at the start of each interval.
+- **`timeseries`** runs at the end of each interval, once the data for that period should exist.
+- **`ondemand`** runs each time the pipeline is activated.
+
+A start time in the past needs care. The service [backfills every missed run](https://docs.aws.amazon.com/datapipeline/latest/DeveloperGuide/dp-object-schedule.html) from that date, so a 15-minute schedule that starts a month back can create thousands of tasks. AWS blocks activation when the start time is more than one day old to reduce accidental backfills.
+
+Preconditions and actions cover the rest of the automation. A precondition can hold an activity until a file exists, while an `SnsAlarm` action can notify the team after a failure.
+
+## AWS Data Pipeline Data Processing Workflow
+
+The daily log example brings these parts together:
+
+1. The schedule creates an instance for the current day.
+2. An `S3KeyExists` precondition checks that the log file has arrived.
+3. The service launches the EC2 instance or EMR cluster named in the activity's `runsOn` field.
+4. Task Runner starts on that resource, receives the task, and processes the data.
+5. The result is written to the output data node, such as an S3 path or a Redshift table.
+6. The resource shuts down, and its logs are saved to S3.
+
+If step 4 fails, the service retries it on the same resource. A failure is reported only after all retries are used, so [a high retry limit delays the alert](https://docs.aws.amazon.com/datapipeline/latest/DeveloperGuide/dp-how-tasks-scheduled.html) and can add compute cost.
+
+## AWS Data Pipeline vs. Amazon MWAA
+
+**AWS Data Pipeline uses JSON definitions and is closed to new customers, while Amazon Managed Workflows for Apache Airflow (MWAA) runs open-source Airflow and is actively developed.** For new orchestration work, MWAA is the practical choice of the two.
+
+| Factor | AWS Data Pipeline | Amazon MWAA |
+| --- | --- | --- |
+| Status | Maintenance mode, existing customers only | Active, with new Airflow versions added |
+| Workflow format | JSON pipeline definition | Python DAGs, or YAML in MWAA Serverless |
+| Shortest schedule | 15 minutes | Airflow schedules can run more often |
+| Interface | CLI, SDK, and API | Airflow web interface, CLI, and API |
+| Integrations | A fixed set of activity types | Hundreds of Airflow operators, plus custom code |
+| Compute | EC2, EMR, or on-premises machines | Airflow workers that trigger other services |
+| Pricing | Per activity and precondition, plus compute | Per environment hour, or per task with MWAA Serverless |
+| Portability | Tied to AWS | DAGs can move to other Airflow platforms |
+
+MWAA has costs of its own. A standard environment is billed for as long as it exists, even when no workflow runs, and the team needs to know Airflow. A handful of simple daily copies may fit AWS Glue or Step Functions better.
+
+The concepts carry over well during a migration. A pipeline becomes a DAG, an activity becomes a task, an instance becomes a DAG run, and attempts become retries.
+
+## AWS Data Pipeline Benefits and Limitations
+
+### Benefits
+
+- **Built-in reliability:** Dependencies, retries, and failure alerts are part of the service.
+- **Temporary compute:** Resources can start for a task and shut down afterward.
+- **Hybrid support:** Task Runner can work on on-premises machines.
+- **Low orchestration cost:** Charges depend on how often activities and preconditions run, and the compute is billed separately.
+
+### Limitations
+
+- **No future development:** The service receives no new features and accepts no new customers.
+- **No console:** Teams have to work through the CLI, SDKs, or API.
+- **Batch only:** The 15-minute minimum makes it unsuitable for streaming or change data capture.
+- **Verbose definitions:** JSON files become hard to read and test as a workflow grows.
+- **Limited integrations:** Sources outside the supported types need a custom script.
+
+The AWS developer guide does not list a shutdown date as of December 2026, so existing pipelines do not need an emergency rewrite. Even so, it is sensible to stop building new ones, list what is running, and move the most important pipelines first.
+
+### How to plan a migration
+
+A migration is easier when it starts with an inventory and not with a tool choice:
+
+1. **List every pipeline.** The `list-pipelines` and `get-pipeline-definition` commands export what exists, and the definitions should be saved in version control.
+2. **Remove what nobody uses.** Old pipelines often produce files or tables that no longer have a reader.
+3. **Group the rest by type.** Simple copies, SQL jobs, and EMR jobs usually move to different services.
+4. **Choose a target for each group.** One company may use Glue for data processing and Step Functions for coordination.
+5. **Run old and new side by side.** Comparing row counts and totals for several cycles catches differences in schedules or time zones.
+6. **Deactivate the old pipeline, then delete it.** Keeping it inactive for a short period leaves a way back.
+
+Schedules need extra attention, because a `timeseries` pipeline runs at the end of its interval. A new scheduler that fires at the start may process a day that is not complete.
+
+## Conclusion
+
+AWS Data Pipeline handles scheduled batch work through a clear model of data nodes, activities, schedules, and Task Runner. That model still helps when maintaining older pipelines, but new projects should start with AWS Glue, Step Functions, or Amazon MWAA.
+
+A migration is also a chance to ask whether each job should remain a scheduled copy. For pipelines that move PostgreSQL, MySQL, or MongoDB data into a lake, [OLake Go](/docs/) is an open-source option that uses change data capture to replicate into Apache Iceberg, and OLake Fusion maintains the resulting tables.
+
+<Quiz {...quiz} />
+
+## Frequently Asked Questions
+
+<Faq showHeading={false} data={[
+{question:"Q1. Is AWS Data Pipeline deprecated?", answer:"It is in maintenance mode. Existing customers can still use it, but it has been closed to new customers since July 25, 2024."},
+{question:"Q2. What replaces AWS Data Pipeline?", answer:"AWS recommends AWS Glue for serverless data processing, Step Functions for coordinating AWS services, and Amazon MWAA for Airflow-based workflows."},
+{question:"Q3. Is AWS Data Pipeline an ETL tool?", answer:"It is mainly an orchestration service for ETL jobs. It schedules and tracks the work, while EC2, EMR, or a database performs the transformation."},
+{question:"Q4. How much does AWS Data Pipeline cost?", answer:"Charges depend on how often activities and preconditions run and where they run. EC2, EMR, and storage used by the pipeline are billed separately."}
+]} />
+
+<BlogCTA />

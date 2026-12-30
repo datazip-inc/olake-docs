@@ -1,0 +1,303 @@
+---
+slug: apache-iceberg-architecture
+title: "Apache Iceberg Architecture: Components & How It Works"
+description: "Explore Apache Iceberg architecture, its core components, metadata layers, snapshots, manifests, and how it enables reliable data lakehouse management."
+date: 2026-12-31
+authors: [anshika]
+tags: [iceberg, metadata, snapshots, manifests, catalogs, data-architecture, lakehouse]
+image: /img/blog/cover/apache-iceberg-architecture-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Apache Iceberg Architecture: Components & How It Works cover](/img/blog/cover/apache-iceberg-architecture-cover.webp)
+
+A folder of Parquet files can hold a table's data, but it cannot answer basic questions about that table. Nothing in the folder says which files are current, whether a write is still running, or what the schema looked like last week.
+
+Apache Iceberg answers those questions with a tree of metadata files stored beside the data. This guide explains each part of that tree, then follows a query and a write through it, so the design makes sense as a working system and not only as a list of components.
+
+## What Is Apache Iceberg Architecture?
+
+**Apache Iceberg architecture is a three-layer design in which a catalog points to a table's current metadata, the metadata tracks every data file, and the data files hold the rows.** Iceberg is a table format, which means it defines how these files are organized. It is not a database, a storage system, or a query engine.
+
+The main idea is that Iceberg tracks individual files and not folders. Older Hive-style tables treat a directory as a partition, so an engine has to list directories to find the data. Iceberg keeps an exact list of files for each version of a table, and that single change makes safe updates, version history, and faster planning possible.
+
+Because the format is an [open specification](https://iceberg.apache.org/spec/), engines such as Spark, Trino, Flink, and Snowflake can work with the same table without copying it.
+
+## How Does Apache Iceberg Architecture Work?
+
+Every operation starts at the catalog and moves down:
+
+1. The engine asks the **catalog** for a table, such as `sales.orders`.
+2. The catalog returns the location of the current **metadata file**.
+3. The metadata file identifies the current **snapshot**.
+4. The snapshot points to a **manifest list**, which names the **manifests** that belong to that version.
+5. The manifests list the **data files**, along with statistics about each one.
+6. The engine reads only the files that could contain matching rows.
+
+A write follows the opposite path. The engine writes new data files first, then new manifests, then a new metadata file, and finally asks the catalog to point to it. Nobody sees the change until that last step succeeds.
+
+## Key Components of Apache Iceberg Architecture
+
+| Component | Layer | Format | What it does |
+| --- | --- | --- | --- |
+| Catalog | Catalog | A service or database | Maps a table name to its current metadata file |
+| Metadata file | Metadata | JSON | Stores schemas, partition specs, properties, and snapshots |
+| Manifest list | Metadata | Avro | Lists the manifests in one snapshot |
+| Manifest file | Metadata | Avro | Lists data or delete files with statistics |
+| Data files | Data | Parquet, ORC, or Avro | Store the rows |
+| Delete files | Data | Parquet, ORC, Avro, or Puffin | Mark rows that have been removed |
+
+Puffin is a supporting file format. It holds table statistics and, in Iceberg V3, deletion vectors.
+
+## Apache Iceberg Metadata Architecture
+
+The metadata layer is what turns separate files into a table. It has three levels, and each one narrows the search for the level below.
+
+### Metadata file
+
+The metadata file is the root of the table. It is a JSON document, usually named something like `v3.metadata.json` or `00003-<uuid>.metadata.json`, and it contains:
+
+- Current and past schemas
+- Partition specs and sort orders
+- Table properties
+- The list of valid snapshots and the ID of the current one
+- Named references, which are branches and tags
+
+Iceberg never edits this file. Each change creates a new one, so the previous state remains available.
+
+### Manifest list
+
+Each snapshot has one manifest list. It names every manifest in the snapshot and stores a summary of the partition values in each. If a query asks for data from March, the engine can skip a manifest whose summary covers only January.
+
+### Manifest files
+
+A manifest lists data files or delete files. For each file it records the path, partition values, row count, and column-level statistics, such as the lowest and highest value. These details let an engine rule out a file without opening it.
+
+A closer look at the contents of each file is available in the guide to [Iceberg metadata](/blog/apache-iceberg-metadata-explained/).
+
+### Viewing metadata with SQL
+
+The metadata can be queried like any other table, which makes problems easier to find. In Spark, these queries show the manifests and data files of the current snapshot:
+
+```sql
+SELECT path, added_data_files_count, existing_data_files_count
+FROM prod.sales.orders.manifests;
+
+SELECT file_path, record_count, file_size_in_bytes
+FROM prod.sales.orders.files;
+```
+
+Thousands of rows with small file sizes in the second result usually mean the table needs compaction.
+
+## How Iceberg Stores Data and Metadata
+
+Both kinds of files normally sit in the same object storage location, such as Amazon S3, Google Cloud Storage, or Azure Data Lake Storage. A simple table might look like this:
+
+```text
+s3://lake/sales/orders/
+├── metadata/
+│   ├── 00001-a1b2.metadata.json
+│   ├── 00002-c3d4.metadata.json
+│   ├── snap-8801-e5f6.avro        (manifest list)
+│   └── e5f6-m0.avro               (manifest)
+└── data/
+    ├── order_day=2026-12-01/
+    │   └── 00000-0-x7y8.parquet
+    └── order_day=2026-12-02/
+        └── 00000-1-z9a0.parquet
+```
+
+The folders are only a convenience. Iceberg reads file paths from manifests, so a data file does not have to be in a particular folder to belong to a partition.
+
+Files are also immutable. An update does not edit a Parquet file, and it uses one of two methods:
+
+- **Copy-on-write** rewrites the affected data file with the change included. Reads stay simple, but each update writes more data.
+- **Merge-on-read** writes a small delete file and a new data file. Writes are lighter, but the reader has to combine them.
+
+Tables that are updated often usually favor merge-on-read, whereas tables that are read far more than they change suit copy-on-write.
+
+## Iceberg Catalog Architecture
+
+**The Iceberg catalog stores one essential fact for each table: the location of its current metadata file.** It must also be able to change that location atomically, which means the switch either happens completely or not at all.
+
+That small job is important. If two writers could both change the pointer without checking, one of them would silently erase the other's work.
+
+Common catalog options include:
+
+| Catalog type | Examples | Good fit |
+| --- | --- | --- |
+| REST catalog | Apache Polaris, Lakekeeper, Unity Catalog | Several engines and teams |
+| Cloud service | AWS Glue Data Catalog | Workloads mostly on one cloud |
+| Hive Metastore | Existing Hadoop environments | Teams that already run it |
+| JDBC | PostgreSQL or another database | Small or self-managed setups |
+
+The REST catalog matters most for interoperability. It defines a standard HTTP interface, so an engine that supports it can use any compatible catalog. Many REST catalogs also handle permissions and issue temporary storage credentials. The post on [data lake catalogs](/blog/data-lake-catalog/) compares the choices further.
+
+One table should be managed by one catalog. If two catalogs both accept writes for the same table, each keeps its own pointer, and the table's history splits.
+
+## How Snapshots and Manifests Work
+
+A snapshot is the complete state of a table at one moment. Every successful write creates a new one.
+
+Creating a full copy for each write would be wasteful, so Iceberg reuses what has not changed. Suppose a table has three manifests and a job adds one day of orders:
+
+1. The job writes the new data files.
+2. It writes one new manifest that lists them.
+3. It writes a new manifest list with the three existing manifests and the new one.
+4. It commits the new snapshot.
+
+Both snapshots now share three manifests and all the older data files. The new version costs only the new data and a little metadata.
+
+![Two Iceberg snapshots sharing three manifests, with one new manifest added](/img/blog/2026/31/apache-iceberg-architecture-snapshots.webp)
+
+This structure supports several features:
+
+- **Time travel:** A query can read an older snapshot by ID or timestamp.
+- **Rollback:** A bad write can be undone by making an earlier snapshot current.
+- **Branches and tags:** A named reference can keep a snapshot for testing or audits.
+- **Incremental reads:** A job can process only what was added between two snapshots.
+
+```sql
+-- Read the table as it was at a point in time (Spark)
+SELECT * FROM prod.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
+
+-- List the available snapshots
+SELECT snapshot_id, committed_at, operation
+FROM prod.sales.orders.snapshots;
+```
+
+Old snapshots are not free. A data file cannot be deleted while any snapshot still refers to it, so storage keeps growing until old snapshots are expired.
+
+## Apache Iceberg Query Execution Flow
+
+Consider a query on a table partitioned by order date:
+
+```sql
+SELECT customer_id, amount
+FROM prod.sales.orders
+WHERE order_date = DATE '2026-12-15'
+  AND amount > 500;
+```
+
+The engine reduces the work in stages:
+
+1. **Load the table.** The catalog returns the metadata file, and the engine selects the current snapshot.
+2. **Skip manifests.** Partition summaries in the manifest list show which manifests can contain December 15.
+3. **Skip files by partition.** Entries in the remaining manifests are filtered by partition value.
+4. **Skip files by statistics.** A file whose highest `amount` is 420 cannot match, so it is dropped.
+5. **Plan the tasks.** The remaining files are paired with their delete files and divided among workers.
+6. **Read and filter.** Workers read the needed columns, apply deletes, and return matching rows.
+
+The first five steps read only metadata. On a table with 100,000 files, a selective query may open just a few dozen of them, and no directory listing is involved.
+
+![How Iceberg skips files using partitions and column statistics](/img/blog/2026/31/apache-iceberg-architecture-query-flow.webp)
+
+The result depends on how the data is arranged. If large and small amounts are mixed evenly in every file, minimum and maximum values rule out very little. Sorting or clustering on frequently filtered columns makes step 4 far more useful.
+
+### Hidden partitioning
+
+The query above filters on `order_date` and does not mention a partition column. Iceberg stores the relationship between a column and its partition, such as `day(order_ts)`, and applies it automatically. Users cannot forget the partition filter, and the partition scheme can change later without breaking existing queries.
+
+### Schema and partition evolution
+
+The same idea makes table changes cheap. Every column has a permanent ID, and data files refer to that ID and not to the column's name or position. Renaming a column therefore changes only metadata, and a new column with a reused name cannot accidentally pick up old values.
+
+Partition specs are versioned as well. A table that began with monthly partitions can switch to daily ones as it grows. Older files keep the monthly layout, new files use the daily layout, and the engine plans each group with the spec that created it. No existing data has to be rewritten at the moment of the change.
+
+## Apache Iceberg Architecture Diagram
+
+The diagram below shows the full path from a table name to its rows.
+
+![Apache Iceberg architecture diagram with catalog, metadata, and data layers](/img/blog/2026/31/apache-iceberg-architecture-diagram.webp)
+
+It is easiest to read from top to bottom:
+
+- **Catalog layer:** One pointer for the table. Moving it to a new metadata file is what makes a write visible.
+- **Metadata layer:** One metadata file leads to a manifest list for each snapshot, and each list leads to its manifests. The two snapshots in the diagram share a manifest.
+- **Data layer:** Data files and delete files, which are tracked individually.
+
+The upper layers are small and the lower layers are large. An engine reads a few small files at the top to avoid reading many large files at the bottom.
+
+## How Apache Iceberg Supports ACID Transactions
+
+**Iceberg provides ACID transactions by preparing every change in new files and then making it visible with one atomic update to the catalog pointer.**
+
+| Property | How Iceberg provides it |
+| --- | --- |
+| Atomicity | The pointer moves to the new metadata file, or it does not move |
+| Consistency | Schema rules are applied, and each commit produces a valid table state |
+| Isolation | A reader keeps using the snapshot it started with |
+| Durability | Committed files stay in object storage, and the catalog keeps the pointer |
+
+### What happens when two writers compete
+
+Iceberg uses optimistic concurrency, which means writers do not lock the table. Each one assumes it will succeed and checks at the end.
+
+Suppose writers A and B both start from snapshot 10. Writer A commits first and creates snapshot 11. When writer B tries to commit, the catalog sees that the table has moved on and rejects the attempt.
+
+Writer B then reads the new state and checks for a conflict. If it only added new files, it can usually retry on top of snapshot 11 without rewriting its data. If both writers changed the same files, the operation may have to fail or run again.
+
+![Two writers commit to one Iceberg table, and the second retries after a conflict](/img/blog/2026/31/apache-iceberg-architecture-concurrency.webp)
+
+This approach works well when commits are moderate in number. Many small commits to one table cause frequent retries, so streaming jobs often commit every minute or more, and not for every record.
+
+A normal Iceberg commit covers one table. Transactions across several tables depend on extra support from the catalog and engine.
+
+## Apache Iceberg Architecture for Data Lakehouses
+
+In a lakehouse, Iceberg sits between storage and the engines. Storage holds files, Iceberg makes them behave like tables, and each engine does the work it is best at. For example, Flink can write a stream while Trino runs reports on the same table.
+
+A typical setup has five parts:
+
+| Part | Role | Examples |
+| --- | --- | --- |
+| Ingestion | Brings data into tables | OLake Go, Spark, Flink |
+| Storage | Holds data and metadata files | Amazon S3, Google Cloud Storage, MinIO |
+| Catalog | Tracks tables and access | AWS Glue, Apache Polaris, Lakekeeper |
+| Maintenance | Keeps tables fast and small | OLake Fusion, Spark procedures |
+| Query | Runs analysis | Trino, Snowflake, DuckDB |
+
+Two parts deserve early attention.
+
+**Ingestion decides how tables are written.** Changes from operational databases arrive as inserts, updates, and deletes, and the writer's delete format affects which engines can read the table. [OLake Go](/docs/) replicates sources such as PostgreSQL, MySQL, MongoDB, and Kafka into Iceberg, and it can write equality deletes, position deletes, or V3 deletion vectors.
+
+**Maintenance decides how tables age.** Frequent commits create small files, long manifest lists, and unused snapshots. Compaction merges small files and snapshot expiration removes old versions, and OLake Fusion handles both for Iceberg V2 tables. Without this work, a table that was fast at launch gradually slows down.
+
+### Common design mistakes
+
+- **Too many partitions:** Partitioning by a column with many distinct values produces thousands of tiny files.
+- **Editing files directly:** Deleting a data file in storage breaks every snapshot that refers to it.
+- **Ignoring engine differences:** A valid table can still use a delete format or version that another engine cannot read.
+- **Never expiring snapshots:** Storage costs rise even when the current table stays the same size.
+
+## Conclusion
+
+Apache Iceberg architecture depends on a simple arrangement. The catalog knows which version is current, the metadata knows which files belong to it, and the data files never change. Reliable writes, time travel, and fast planning all follow from those three facts.
+
+For teams that are designing a lakehouse, the format is only the first decision. The catalog, the ingestion method, and a regular maintenance schedule determine how well the tables work a year later. The newer features are covered in the guide to [Apache Iceberg V3](/blog/apache-iceberg-v3/).
+
+## Frequently Asked Questions
+
+### What are the three layers of Apache Iceberg?
+
+The catalog layer, the metadata layer, and the data layer. The catalog points to the current metadata, the metadata tracks files, and the data layer stores rows and deletes.
+
+### What is the difference between Apache Iceberg and Parquet?
+
+Parquet is a file format that defines how data is stored inside one file. Iceberg is a table format that tracks many files, often in Parquet, as one table with versions and transactions.
+
+### What is the difference between a snapshot and a manifest?
+
+A snapshot is one version of the whole table. A manifest is a file that lists some of the data or delete files in that version, and several snapshots can share it.
+
+### Does Apache Iceberg need a catalog?
+
+Yes, in practice. The catalog finds the current metadata file and makes commits atomic, which allows several engines to use a table safely.
+
+### Where is Iceberg metadata stored?
+
+Metadata files, manifest lists, and manifests are usually stored in object storage beside the data. The catalog stores the pointer to the current metadata file.
+
+<BlogCTA />

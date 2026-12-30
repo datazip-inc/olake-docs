@@ -1,0 +1,246 @@
+---
+slug: dynamodb-streams
+title: "What Is DynamoDB Streams"
+description: "Learn what DynamoDB Streams are, how they work, their architecture, key features, use cases, and how to integrate them with AWS services."
+authors: [anshika]
+tags: [aws, cdc, real-time, replication, data-engineering]
+image: /img/blog/cover/dynamodb-streams-cover.webp
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+import quiz from '@site/src/data/quizzes/dynamodb-streams.json';
+
+![What Is DynamoDB Streams cover](/img/blog/cover/dynamodb-streams-cover.webp)
+
+<TLDR title='Key takeaways'>
+
+DynamoDB Streams records every insert, update, and delete on a DynamoDB table as an ordered log and keeps each record for 24 hours. AWS Lambda is the usual way to read it.
+
+It fits one or two consumers that react quickly to changes. Choose Kinesis Data Streams for DynamoDB when consumers need longer retention or when more teams read the same changes.
+
+- **Order is kept per item.** There is no guaranteed order across different items.
+- **The view type decides what a record holds.** It can be the keys only, the new item, the old item, or both versions, and it cannot be edited later.
+- **There is no backfill.** The stream starts when it is enabled, so existing items need a separate export or scan.
+- **Lambda can process a record more than once.** Consumers should be idempotent.
+- **One bad record can block a shard.** A retry limit and a failure destination keep it moving.
+
+</TLDR>
+
+A DynamoDB table shows what an item looks like now, but it says nothing about how the item got there. If an order moves from `pending` to `shipped`, the old value is gone, and any service that needed to react has to poll the table or be called by the application itself.
+
+DynamoDB Streams solves this by recording every item change in a log that other services can read. This guide explains how that log works, how to turn it on and process it, and where its 24-hour window becomes a problem.
+
+## What Are DynamoDB Streams?
+
+**DynamoDB Streams is a change data capture (CDC) feature of Amazon DynamoDB that records every insert, update, and delete on a table as an ordered log, and keeps each record for 24 hours.** Applications read the log in near real time, usually through AWS Lambda.
+
+Each record describes one change to one item. Depending on the configuration, it holds only the item's key, the item before the change, the item after the change, or both versions.
+
+The feature is off by default and is enabled per table. Because it works asynchronously, [turning it on does not affect table performance](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html). It also captures changes only from the moment it is enabled, so existing items never appear in the stream unless something modifies them.
+
+## How DynamoDB Streams Work
+
+A change travels from the table to a consumer in five steps:
+
+1. **An application writes to the table.** The write can be a put, an update, a delete, or a Time to Live (TTL) expiration.
+2. **DynamoDB records the change.** It creates a stream record with a sequence number that reflects the order in which the record was published.
+3. **The record lands in a shard.** A shard is a container that groups stream records so consumers can read them in sequence.
+4. **A consumer polls the shard.** Lambda does this automatically, while custom applications call the `GetRecords` API.
+5. **The record expires.** After 24 hours it is removed, whether or not anything has read it.
+
+![How DynamoDB Streams work in five steps: write, record, shard, poll, and expire](/img/blog/2026/31/dynamodb-streams-how-it-works.webp)
+
+Writes that change nothing are skipped. If a `PutItem` or `UpdateItem` call leaves the item exactly as it was, no stream record is written, so the stream reflects real data changes and not every API call.
+
+Ordering is guaranteed per item. If order `1001` is created, paid, and shipped, those three records appear in that sequence, but there is no guaranteed order between order `1001` and order `1002`.
+
+## DynamoDB Streams Architecture
+
+The architecture has three layers: the table's partitions, the stream's shards, and the consumers that read those shards.
+
+![DynamoDB Streams architecture: each table partition writes to its own stream shard, read by Lambda or a KCL application](/img/blog/2026/31/dynamodb-streams-architecture.webp)
+
+- **Partitions:** DynamoDB spreads table data across partitions, and each partition writes its changes to one dedicated open shard.
+- **Shards:** DynamoDB creates, splits, and retires shards automatically. When a shard splits, the parent must be processed before its children, because reading them out of order would break per-item ordering.
+- **Consumers:** Lambda functions or custom applications poll the shards, and they reach the stream through its own endpoint, which is separate from the table's endpoint.
+
+This mapping means the stream scales with the table, and it also explains Lambda concurrency. By default, one function instance processes one shard, so a table with 20 partitions can run about 20 concurrent invocations.
+
+## Key Features of DynamoDB Streams
+
+- **Per-item ordering:** Changes to the same item appear in the order they happened.
+- **No duplicates in the stream:** Each record appears exactly once in the stream itself, although a consumer can still process it twice after a retry.
+- **Before and after images:** A record can carry both versions of an item, which lets a consumer see exactly which attributes changed.
+- **Automatic scaling:** There are no shards to provision, since DynamoDB manages them alongside the table's partitions.
+- **Native Lambda integration:** Lambda handles polling, batching, checkpointing, and retries.
+- **Low read cost:** Enabling a stream is free, and [reads made by Lambda are not charged](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CostOptimization_StreamsUsage.html) (checked Oct 2026). Other consumers get 2.5 million free read requests per month in each Region before charges begin.
+
+## DynamoDB Stream Record Types
+
+Two settings shape a stream record: the event type, which says what happened, and the view type, which decides how much of the item is included.
+
+**Event types** appear in the `eventName` field:
+
+- `INSERT`: a new item was added.
+- `MODIFY`: one or more attributes of an existing item changed.
+- `REMOVE`: the item was deleted, either by a user or by TTL.
+
+**View types** are chosen when the stream is enabled:
+
+| StreamViewType | What the record contains | Good fit for |
+| --- | --- | --- |
+| `KEYS_ONLY` | Key attributes of the changed item | Cache invalidation |
+| `NEW_IMAGE` | The full item after the change | Search indexing, replication |
+| `OLD_IMAGE` | The full item before the change | Archiving deleted items |
+| `NEW_AND_OLD_IMAGES` | Both versions of the item | Audit logs, field-level comparisons |
+
+![What each DynamoDB stream view type records before and after a change](/img/blog/2026/31/dynamodb-streams-view-types.webp)
+
+A shortened `MODIFY` record with both images looks like this:
+
+```json
+{
+  "eventName": "MODIFY",
+  "eventSource": "aws:dynamodb",
+  "dynamodb": {
+    "Keys": { "OrderId": { "S": "1001" } },
+    "OldImage": { "OrderId": { "S": "1001" }, "Status": { "S": "pending" } },
+    "NewImage": { "OrderId": { "S": "1001" }, "Status": { "S": "shipped" } },
+    "SequenceNumber": "222",
+    "StreamViewType": "NEW_AND_OLD_IMAGES"
+  }
+}
+```
+
+The view type cannot be edited later. Changing it means disabling the stream and creating a new one with a new ARN, so it is worth deciding early whether any consumer will need the old values.
+
+## DynamoDB Streams vs. Kinesis Data Streams
+
+**DynamoDB Streams suits Lambda-based reactions to table changes, while Kinesis Data Streams suits workloads that need longer retention, more consumers, or direct delivery to analytics services.** DynamoDB can send its changes to either one, and [AWS compares them](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/streamsmain.html) (checked Dec 2026) as follows:
+
+| Property | DynamoDB Streams | Kinesis Data Streams for DynamoDB |
+| --- | --- | --- |
+| Retention | 24 hours | Up to 1 year |
+| Consumers per shard | Up to 2 | Up to 5, or 20 with enhanced fan-out |
+| Ordering | Per item, in the order of changes | Consumer uses the record timestamp to work out order |
+| Duplicates in the stream | None | Occasionally possible |
+| Processing options | Lambda, DynamoDB Streams Kinesis Adapter | Lambda, Managed Service for Apache Flink, Data Firehose, Glue streaming ETL |
+| Capacity management | Automatic | Provisioned or on-demand mode |
+
+![DynamoDB Streams and Kinesis Data Streams compared by retention, consumers, and duplicates](/img/blog/2026/31/dynamodb-streams-vs-kinesis.webp)
+
+DynamoDB Streams is the simpler starting point when one or two consumers need strict per-item order. Kinesis makes more sense when a consumer might be offline for more than a day or when several teams read the same changes. Both can run on the same table, so choosing one does not rule out the other.
+
+## How to Enable DynamoDB Streams
+
+Streams can be enabled on a new or existing table through the console, the AWS CLI, an SDK, or infrastructure-as-code tools.
+
+### Using the AWS console
+
+1. Open the DynamoDB console, choose **Tables**, and select the table.
+2. Open the **Exports and streams** tab.
+3. Under **DynamoDB stream details**, choose **Turn on**.
+4. Select a view type, then choose **Turn on stream**.
+
+### Using the AWS CLI
+
+```bash
+aws dynamodb update-table \
+  --table-name Orders \
+  --stream-specification StreamEnabled=true,StreamViewType=NEW_AND_OLD_IMAGES
+```
+
+Consumers need the stream's ARN, which this command returns:
+
+```bash
+aws dynamodb describe-table \
+  --table-name Orders \
+  --query "Table.LatestStreamArn" \
+  --output text
+```
+
+## How to Process DynamoDB Stream Records
+
+There are two main ways to process stream records: AWS Lambda, which fits most workloads, and the DynamoDB Streams Kinesis Adapter, which fits long-running applications.
+
+### Option 1: AWS Lambda
+
+Lambda connects to the stream through an event source mapping, which [polls each shard about four times per second](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html) and passes records to the function in batches. The function's execution role also needs permission to read the stream.
+
+```bash
+aws lambda create-event-source-mapping \
+  --function-name process-orders \
+  --event-source-arn <STREAM_ARN> \
+  --starting-position TRIM_HORIZON \
+  --maximum-retry-attempts 5 \
+  --bisect-batch-on-function-error \
+  --function-response-types ReportBatchItemFailures \
+  --destination-config '{"OnFailure":{"Destination":"<SQS_QUEUE_ARN>"}}'
+```
+
+`TRIM_HORIZON` starts from the oldest available record. AWS recommends it over `LATEST` when no event can be missed, since a new mapping can take several minutes to begin polling.
+
+The function below handles each record and reports the first failure, so Lambda retries from that record and not from the start of the batch:
+
+```python
+def handler(event, context):
+    for record in event["Records"]:
+        sequence = record["dynamodb"]["SequenceNumber"]
+        try:
+            process(record)  # your business logic
+        except Exception as error:
+            print(f"Failed at {sequence}: {error}")
+            return {"batchItemFailures": [{"itemIdentifier": sequence}]}
+    return {"batchItemFailures": []}
+```
+
+### Option 2: DynamoDB Streams Kinesis Adapter
+
+The adapter lets an application read the stream with the Kinesis Client Library (KCL), which handles shard discovery, checkpointing, and load balancing across workers. [AWS recommends KCL 3.5 or later](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.KCLAdapter.html) with the AWS SDK for Java 2.x, as KCL 1.x reached end of support in January 2026.
+
+## DynamoDB Streams Use Cases
+
+- **Event-driven workflows:** A new order triggers a confirmation email or a warehouse request, and the checkout service does not need to know about either.
+- **Search indexing:** A Lambda function copies changes into Amazon OpenSearch Service, which gives users full-text search that DynamoDB does not offer natively.
+- **Aggregations:** A consumer keeps running totals, such as orders per customer, so the application avoids expensive table scans.
+- **Audit trails:** Old and new images are written to Amazon S3, where they outlive the 24-hour window.
+- **Archiving expired items:** TTL deletes carry a `userIdentity` value of `dynamodb.amazonaws.com`, so a filter can send only expired items to cheaper storage.
+- **Analytics pipelines:** Changes flow into a data lake or warehouse, which keeps analytical queries away from the production table.
+
+## DynamoDB Streams Limitations and Best Practices
+
+The main limitations are short retention, a low reader limit, and the lack of a backfill.
+
+| Limitation | What to do about it |
+| --- | --- |
+| Records expire after 24 hours | Alarm on Lambda's `IteratorAge` metric well before it nears 24 hours, or use Kinesis for longer retention |
+| Two readers per shard, and [one is recommended for global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Limits.html) (checked Dec 2026) | Use one consumer that fans out through Amazon EventBridge or SNS |
+| No history from before the stream was enabled | Load existing items with a table export or scan, then apply stream changes |
+| View type is fixed | Choose `NEW_AND_OLD_IMAGES` if future needs are unclear |
+
+A few habits also prevent the most common production problems:
+
+- **Make consumers idempotent.** The stream has no duplicates, but Lambda processes events at least once, so the same record can reach the function again after a failure.
+- **Limit retries.** By default, Lambda retries a failed batch until its records expire, which means one bad record can block its shard for up to a day. A retry limit and a failure destination keep the shard moving.
+- **Filter events early.** A pattern such as `{"eventName": ["INSERT"]}` stops irrelevant records from invoking the function, which lowers cost.
+- **Avoid loops.** A function that writes back to its own source table creates new stream records and can trigger itself again.
+- **Raise parallelism before adding consumers.** `ParallelizationFactor` allows up to 10 concurrent batches per shard while keeping per-item order.
+
+## Conclusion
+
+DynamoDB Streams turns table changes into an ordered log that other services can act on, with little to manage beyond the consumer. It works best when one or two consumers react quickly, and most of the design effort should go into retries, idempotency, and the 24-hour limit.
+
+The same CDC approach applies to other databases. For teams that also run PostgreSQL, MySQL, or MongoDB, [OLake Go](/docs/) is an open-source option for replicating those changes into Apache Iceberg tables.
+
+<Quiz {...quiz} />
+
+## Frequently Asked Questions
+
+<Faq showHeading={false} data={[
+{question:"Q1. How much does DynamoDB Streams cost?", answer:<>Enabling a stream is free, and so are reads made by Lambda, although Lambda invocations are billed as usual. Other consumers pay per <code>GetRecords</code> call after the first 2.5 million each month in a Region.</>},
+{question:"Q2. How long does DynamoDB Streams retain data?", answer:"Records are kept for 24 hours, and this cannot be extended. Kinesis Data Streams for DynamoDB supports retention of up to one year."},
+{question:"Q3. Does DynamoDB Streams guarantee ordering?", answer:"Yes, for changes to the same item. There is no guaranteed order across different items."},
+{question:"Q4. Can DynamoDB Streams trigger more than one Lambda function?", answer:"Yes. Up to two functions can read the same shard on a single-Region table, while AWS recommends one for global tables."}
+]} />
+
+<BlogCTA />

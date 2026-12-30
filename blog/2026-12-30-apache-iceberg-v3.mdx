@@ -1,0 +1,317 @@
+---
+slug: apache-iceberg-v3
+title: "Apache Iceberg V3: Features & Benefits"
+description: "Explore Apache Iceberg V3 features, architecture changes, deletion vectors, row-level lineage, and how Iceberg V3 improves lakehouse performance and data management."
+date: 2026-12-30
+authors: [anshika]
+tags: [iceberg, iceberg-v3, deletion-vectors, row-lineage, delete-formats, query-engines, lakehouse]
+image: /img/blog/cover/apache-iceberg-v3-cover.webp
+promote: false
+---
+
+import BlogCTA from '@site/src/components/BlogCTA';
+
+![Apache Iceberg V3: Features & Benefits cover](/img/blog/cover/apache-iceberg-v3-cover.webp)
+
+Apache Iceberg V2 made row-level updates possible on a data lake, but teams that ran heavy update workloads soon found the cost. Small delete files piled up, reads slowed down between compactions, and finding out which rows had changed usually meant building something extra.
+
+Iceberg V3 addresses those problems in the table format itself. This guide explains what changed, which engines support it as of December 2026, and how to decide whether a table is ready to move, since the upgrade cannot be reversed.
+
+## What Is Apache Iceberg V3?
+
+**Apache Iceberg V3 is the third version of the Iceberg table format specification, and it adds deletion vectors, row lineage, default column values, new data types, and table encryption keys.** It is complete and adopted by the Iceberg community, according to the [official specification](https://iceberg.apache.org/spec/).
+
+Two version numbers are easy to confuse. The format version (V1, V2, or V3) describes how a table's files and metadata are organized. The library version, such as Iceberg 1.11, is the software that reads and writes those tables. A recent library can work with all three format versions, and it does not change a table's format unless someone asks it to.
+
+Each format version solved a different problem:
+
+- **V1** made large analytic tables reliable on immutable files.
+- **V2** added row-level deletes, so a single row could change without rewriting a whole file.
+- **V3** makes those deletes cheaper, tracks row changes, and supports more kinds of data.
+
+## How Does Apache Iceberg V3 Work?
+
+V3 keeps the design that made Iceberg popular. A catalog points to a metadata file, the metadata file lists snapshots, and each snapshot leads to manifests that track the data files.
+
+What changes is the information stored along the way. When an engine works with a V3 table, three things differ from V2:
+
+1. **A delete writes a bitmap.** The engine marks deleted rows in a deletion vector and does not add another position delete file.
+2. **A new row receives an identity.** Iceberg assigns each row an ID and records the commit that last changed it.
+3. **A new column can carry a default.** Older files that lack the column return the default value when they are read.
+
+Existing Parquet files remain valid, which is why a table can move from V2 to V3 without rewriting its data.
+
+## Key Features of Apache Iceberg V3
+
+| Feature | What it does | Who benefits most |
+| --- | --- | --- |
+| Deletion vectors | Store deleted row positions as a compact bitmap | Teams with frequent updates and deletes |
+| Row lineage | Gives each row a stable ID and a last-changed marker | Incremental pipelines and audits |
+| Default column values | Fill in new columns for old rows without a rewrite | Teams with changing schemas |
+| Variant type | Stores semi-structured data such as JSON | Event and application data |
+| Geometry and geography types | Store points, lines, and shapes natively | Location and mapping workloads |
+| Nanosecond timestamps | Record time more precisely than microseconds | Trading, telemetry, and sensor data |
+| Multi-argument transforms | Allow partition and sort transforms that use several columns | Advanced table layouts |
+| Table encryption keys | Add key tracking for encrypted tables | Regulated industries |
+
+An engine that claims V3 support may cover only part of this list, so compatibility should be checked feature by feature.
+
+## Apache Iceberg V3 Architecture
+
+The V3 architecture has the same layers as V2: catalog, metadata file, manifest list, manifests, and data files. The new features appear as extra fields and one new kind of delete file.
+
+| Layer | What V3 adds |
+| --- | --- |
+| Table metadata file | `next-row-id`, encryption keys, and default values inside the schema |
+| Snapshot | `first-row-id` and `added-rows` |
+| Manifests | A starting row ID for data files, plus the location of each deletion vector |
+| Delete files | Deletion vectors stored in Puffin files |
+| Data files | New types such as `variant` and `timestamp_ns` |
+
+![What Apache Iceberg V3 adds to the metadata file, snapshots, manifests, delete files, and data files](/img/blog/2026/31/apache-iceberg-v3-architecture.webp)
+
+Puffin is a file format that Iceberg already used for statistics. One Puffin file can hold deletion vectors for many data files, and each manifest entry records the exact position and size of the vector it needs. An engine can therefore read a small section of the file and skip the rest.
+
+A reader that supports only V2 cannot safely ignore these additions. It would miss the deletion vectors and return rows that had been deleted, so it is expected to refuse a V3 table altogether.
+
+## Deletion Vectors in Iceberg V3
+
+**A deletion vector is a compressed bitmap that marks which rows in one data file have been deleted.** If row 42 is deleted, the bit at position 42 is set, and the engine skips that row when it reads the file.
+
+### The problem with V2 position deletes
+
+In V2, a position delete file lists the path of a data file and the row numbers to ignore. A table that is updated every few minutes gathers many of these files. A query may have to open several of them for one data file, and performance falls until compaction runs.
+
+### What deletion vectors change
+
+V3 [sets stricter rules](https://iceberg.apache.org/spec/#deletion-vectors):
+
+- Each data file can have at most one deletion vector in a snapshot.
+- A new delete must be merged into the existing vector, so deletes do not pile up as separate files.
+- Writers can no longer add new position delete files.
+- Position delete files from V2 remain valid until they are replaced.
+
+The bitmap uses Roaring compression, which stays small whether the deleted rows are clustered together or scattered. It is also quick to check while scanning.
+
+![Position delete files in Iceberg V2 compared with a deletion vector in Iceberg V3](/img/blog/2026/31/apache-iceberg-v3-deletion-vectors.webp)
+
+### Equality deletes still exist
+
+V3 does not remove equality deletes, which identify rows by value, such as `id = 42`. Streaming writers like them because the writer does not need to know where the row is stored. The cost moves to the reader, and several engines do not support them, including Snowflake and Databricks. The post on [Iceberg delete formats and interoperability](/blog/iceberg-interoperability-myth-row-level-deletes/) covers that trade-off in detail.
+
+## Row Lineage in Apache Iceberg V3
+
+**Row lineage gives every row in a V3 table a stable ID and records the commit that last changed it.** It is part of the format and is required for V3 tables, so there is nothing to turn on.
+
+Engines expose it through two metadata fields:
+
+- **`_row_id`** identifies the row and stays the same when the row is updated or moved to another file.
+- **`_last_updated_sequence_number`** holds the sequence number of the commit that last added or changed the row.
+
+![How Iceberg V3 row lineage follows one row through an insert, an update, and compaction](/img/blog/2026/31/apache-iceberg-v3-row-lineage.webp)
+
+A downstream job can then ask for only the rows that changed since its last run:
+
+```sql
+SELECT order_id, status, _row_id, _last_updated_sequence_number
+FROM prod.sales.orders
+WHERE _last_updated_sequence_number > 47;
+```
+
+Three limits matter in practice:
+
+- **Deletes need separate handling.** A deleted row no longer appears in the table, so this query cannot return it.
+- **Equality deletes break the link.** An update written as an equality delete plus an insert is treated as a removed row and a new row, which receives a new ID.
+- **History starts at the upgrade.** Changes made before a table moved to V3 are not filled in afterward.
+
+The guide to [Iceberg row lineage](/blog/apache-iceberg-row-lineage/) tests how IDs behave across Spark and Iceberg versions.
+
+## New Data Types in Iceberg V3
+
+V3 adds six types that previously needed workarounds:
+
+| Type | Stores | Before V3 |
+| --- | --- | --- |
+| `variant` | Semi-structured data with a flexible shape | JSON kept as a string |
+| `geometry` | Shapes on a flat plane | Text or binary columns |
+| `geography` | Shapes on the Earth's surface | Text or binary columns |
+| `timestamp_ns` | Nanosecond time without a time zone | Integers or rounded values |
+| `timestamptz_ns` | Nanosecond time with a time zone | Integers or rounded values |
+| `unknown` | A column whose type is not known yet | A guess, often string |
+
+Variant is likely to have the widest use. A JSON string has to be parsed on every query, while a variant column stores the data in a binary form that engines can navigate directly. Some writers also shred variant data, which means they store common fields as separate hidden columns. Those columns have statistics, so a query that filters on them can skip files.
+
+Variant should not replace a proper schema. A field that is queried every day usually deserves its own column, and variant works best for the fields that change or appear rarely.
+
+## Default Column Values in Iceberg V3
+
+Adding a column in V2 is fast, but older rows return null for it. If they need a real value, the data has to be updated, and that can mean rewriting a large table.
+
+V3 stores two default values in the schema:
+
+- **`initial-default`** is returned for rows that were written before the column existed.
+- **`write-default`** is used when a new row does not supply a value.
+
+```sql
+ALTER TABLE prod.sales.orders
+ADD COLUMN currency string DEFAULT 'USD';
+```
+
+After this change, every older row returns `USD`, although no data file has been touched. The write default can be changed later, whereas the initial default stays fixed so that old rows keep a consistent value.
+
+![How a default column value is applied to an older data file when it is read](/img/blog/2026/31/apache-iceberg-v3-default-values.webp)
+
+The syntax and support differ between engines, so this statement should be tested in the engine that will run it. Columns of type `variant`, `geometry`, `geography`, and `unknown` can only default to null.
+
+## How Iceberg V3 Improves Data Lakehouse Performance
+
+V3 does not make every query faster. The gains appear in specific situations:
+
+- **Updates and deletes write less.** Changing a few rows adds a small bitmap, whereas copy-on-write rewrites every affected data file.
+- **Reads slow down less between compactions.** An engine checks one vector for each data file and not a growing set of delete files.
+- **Incremental jobs process less data.** Row lineage lets a job select changed rows without comparing two full copies of a table.
+- **Schema changes avoid rewrites.** Defaults are applied when data is read.
+- **Semi-structured queries skip more.** Shredded variant columns can provide statistics for file pruning.
+
+A table that only receives new rows and is never updated will see little difference from deletion vectors. Compaction also remains necessary, because a deletion vector hides rows but does not remove them from storage. Small files still have to be merged as well.
+
+## Apache Iceberg V2 vs. V3
+
+**V2 is the safer choice when some engines cannot read V3, while V3 is the better choice for tables with frequent changes whose engines all support it.**
+
+| Area | Iceberg V2 | Iceberg V3 |
+| --- | --- | --- |
+| Row-level deletes | Position and equality delete files | Deletion vectors, with equality deletes still allowed |
+| Delete files per data file | Can keep growing | At most one deletion vector |
+| Change tracking | Snapshot comparison or custom columns | Built-in row lineage |
+| New columns on old rows | Null | Default value |
+| Semi-structured data | String | `variant` |
+| Timestamp precision | Microseconds | Nanoseconds |
+| Geospatial data | Text or binary | `geometry` and `geography` |
+| Engine support | Very broad | Growing, but uneven |
+| Default in most engines | Yes | Usually has to be requested |
+
+## How to Upgrade Iceberg Tables to V3
+
+**Upgrading to V3 changes only metadata, so it is quick, but it is a one-way step.** The Iceberg specification does not support moving a table back to V2.
+
+### Step 1: List every reader and writer
+
+Include the less obvious ones, such as notebooks, BI tools, maintenance jobs, and other teams' pipelines. One unsupported reader is enough to cause a failure.
+
+### Step 2: Test on a copy
+
+Create a copy of the table, upgrade it, and run the same updates and queries that production uses. Row counts and totals should match in every engine.
+
+### Step 3: Upgrade the table
+
+```sql
+ALTER TABLE prod.sales.orders
+SET TBLPROPERTIES ('format-version' = '3');
+```
+
+In Spark, deletion vectors are written when the table uses merge-on-read:
+
+```sql
+ALTER TABLE prod.sales.orders SET TBLPROPERTIES (
+  'write.delete.mode' = 'merge-on-read',
+  'write.update.mode' = 'merge-on-read',
+  'write.merge.mode'  = 'merge-on-read'
+);
+```
+
+### Step 4: Clean up old delete files
+
+Position delete files from V2 stay in place after the upgrade. Compaction, or Spark's `rewrite_position_delete_files` procedure, replaces them over time.
+
+### Step 5: Watch the first few days
+
+Check query times, file counts, and failed jobs. If a reader breaks, the usual way back is to create a new V2 table from the data, which starts its own history.
+
+New tables are simpler, since the version can be set when the table is created:
+
+```sql
+CREATE TABLE prod.sales.orders_v3 (order_id bigint, status string)
+USING iceberg
+TBLPROPERTIES ('format-version' = '3');
+```
+
+## Apache Iceberg V3 Engine Compatibility
+
+Support for V3 improved quickly during 2026, but it is not universal. This table reflects vendor documentation and published tests as of December 2026:
+
+| Engine | V3 status | Main point to check |
+| --- | --- | --- |
+| Apache Spark | Read and write | Needs a recent Iceberg runtime; version 1.4 cannot open V3 tables |
+| Apache Flink | Core features supported | [Iceberg 1.11](https://iceberg.apache.org/blog/apache-iceberg-1.11.0-release/) added row lineage readers |
+| Databricks | [Generally available](https://docs.databricks.com/aws/en/iceberg/iceberg-v3) | Runtime 18.0 or later for managed tables |
+| Snowflake | [Generally available](https://docs.snowflake.com/en/user-guide/tables-iceberg-v3-specification-support) since May 2026 | V2 remains the default |
+| Amazon EMR and AWS Glue | [Supported with Spark](https://docs.aws.amazon.com/AmazonS3/latest/userguide/working-with-apache-iceberg-v3.html) | EMR 7.12 or later, Glue 5.1 or later |
+| Amazon Redshift | Supported since August 2026 | Cannot use V3 tables that contain equality deletes |
+| Amazon Athena | Not supported | Tables have to stay on V2 |
+| Google BigQuery | [Read only, in preview](https://docs.cloud.google.com/lakehouse/docs/use-iceberg-v3-binary-deletion-vectors) | BigQuery cannot write to V3 tables |
+| Trino | [Documented as experimental](https://trino.io/docs/current/connector/iceberg.html) | V2 remains the default |
+| DuckDB | [Read and write](https://duckdb.org/2026/05/29/new-iceberg-features) since version 1.5.3 | Works through the Iceberg extension |
+| ClickHouse | Reads V3, partial support overall | Write support depends on the version |
+| PyIceberg | Reads V3 tables | Version 0.12 cannot append to them |
+
+Documentation does not always match real behavior. In a [lab test run in November 2026](/docs/runbooks/iceberg/deletion-vectors-delete-files-by-engine/), Spark, Trino 484, and PyIceberg 0.12 all returned correct results from V3 tables with deletion vectors, even though Trino still labels its support experimental. PyIceberg refused tables that contained equality deletes.
+
+Writers need the same check. [OLake Go](/blog/olakego-iceberg-deletion-vector-support/) has written deletion vectors since version 0.11.0, alongside V2 equality and position deletes. Its target query engine setting limits the choice to formats that the selected engine can read, which helps avoid sending V3 tables to an engine such as Athena.
+
+## Apache Iceberg V3 Use Cases
+
+- **Change data capture from databases:** Orders, accounts, and inventory change constantly, and deletion vectors reduce the cost of applying those changes.
+- **Privacy requests:** Removing one customer's data touches a few rows in many files. A bitmap hides them quickly, and compaction with snapshot expiration then removes the data physically.
+- **Incremental reporting:** Aggregates can be refreshed from the rows that changed since the last run.
+- **Event data:** Application logs with changing fields fit a variant column.
+- **Location analysis:** Delivery routes and service areas can use native spatial types.
+- **High-precision time series:** Trading and sensor systems can keep the original event time.
+
+## Apache Iceberg V3 Limitations
+
+- **No downgrade:** A mistake in planning cannot be undone with a table property.
+- **Uneven support:** An engine may read deletion vectors but not variant, geometry, or default values.
+- **Parquet matters:** Some V3 types depend on the file format. On AWS, for example, the new types work only with Parquet.
+- **Lineage is not full CDC:** Deleted rows need another method, and equality deletes interrupt row identity.
+- **Maintenance is still required:** Tables need compaction, snapshot expiration, and cleanup, as they did in V2. The maintenance tool has to support V3 as well. OLake Fusion 0.2.0, for example, maintains V2 tables only, so tables with deletion vectors need another tool, such as Spark.
+
+The community is also working on a fourth version of the format. It is not yet adopted, so it should not delay a decision about V3.
+
+## Apache Iceberg V3 Best Practices
+
+1. **Upgrade by table, not by lakehouse.** Begin with tables that change often and have few readers.
+2. **Let the weakest engine decide.** If one required engine cannot read V3, keep the table on V2.
+3. **Choose one delete format on purpose.** Avoid mixing writers that produce equality deletes with readers that reject them.
+4. **Keep compaction running.** It removes deleted rows and merges small files.
+5. **Set the format version explicitly.** Defaults differ between engines and may change.
+6. **Record the sequence number after each run.** Incremental jobs based on row lineage need a reliable starting point.
+7. **Test the exact versions used in production.** Support can change between minor releases.
+
+## Frequently Asked Questions
+
+### What is new in Apache Iceberg V3?
+
+The main additions are deletion vectors, row lineage, default column values, and new types for semi-structured, geospatial, and nanosecond data. V3 also adds multi-argument transforms and table encryption keys.
+
+### Is Apache Iceberg V3 ready for production?
+
+The specification is complete, and platforms such as Snowflake and Databricks offer general availability. Readiness depends on whether every engine that uses the table supports the features it needs.
+
+### Does AWS support Iceberg V3?
+
+Yes, in several services, including Amazon EMR, AWS Glue, Amazon S3 Tables, and Amazon Redshift. Amazon Athena does not support V3 tables as of December 2026.
+
+### Can an Iceberg V3 table be downgraded to V2?
+
+No. The specification does not support it. The usual alternative is to copy the data into a new V2 table.
+
+### Does upgrading to V3 rewrite data files?
+
+No. The upgrade changes metadata, and existing data files continue to work.
+
+### Do deletion vectors replace compaction?
+
+No. They hide deleted rows until compaction rewrites the files without them.
+
+<BlogCTA />
