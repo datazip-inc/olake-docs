@@ -78,6 +78,22 @@ const docSidebar = {
       ],
     },
 
+    // MANAGED OFFERING
+    sectionHeader("MANAGED OFFERING"),
+    { type: 'doc', id: 'managed-offering/sign-up-and-log-in', label: 'Get started' },
+    { type: 'doc', id: 'managed-offering/workspaces', label: 'Workspaces' },
+    {
+      type: 'category',
+      label: 'Users and roles',
+      items: [
+        { type: 'doc', id: 'managed-offering/users-and-roles/roles-and-permissions', label: 'Roles and permissions' },
+        { type: 'doc', id: 'managed-offering/users-and-roles/manage-users', label: 'Manage users' },
+      ],
+    },
+    { type: 'doc', id: 'managed-offering/usage', label: 'Usage' },
+    { type: 'doc', id: 'managed-offering/billing', label: 'Billing' },
+    { type: 'doc', id: 'managed-offering/settings', label: 'Settings' },
+
     // MOVE AND MANAGE DATA
     sectionHeader("MOVE AND MANAGE DATA"),
     {
