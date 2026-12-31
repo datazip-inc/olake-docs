@@ -131,6 +131,19 @@ const FIELDS = [
       'Writes data and delete files using Apache Arrow based writer and registers them in Iceberg.',
   },
   {
+    id: 'write-properties',
+    authTypes: AUTH_COMMON,
+    parameter: 'Write Properties',
+    sample: 'write.parquet.compression-codec : zstd',
+    description: (
+      <>
+        Iceberg write properties for every table this destination writes, as key and value pairs. Does not work if{' '}
+        <strong>Enable Arrow Writes</strong> is on. See{' '}
+        <a href="/docs/writers/iceberg/write-properties">Write Properties</a>.
+      </>
+    ),
+  },
+  {
     id: 'rest-scope',
     authTypes: [AUTH_OAUTH2],
     parameter: 'REST Scope',

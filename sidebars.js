@@ -113,6 +113,7 @@ const docSidebar = {
               ],
             },
             { type: 'doc', id: 'writers/iceberg/partitioning', label: 'Data Partitioning' },
+            { type: 'doc', id: 'writers/iceberg/write-properties', label: 'Write Properties' },
             { type: 'doc', id: 'writers/iceberg/azure', label: 'Iceberg On Azure' },
             { type: 'doc', id: 'writers/iceberg/gcp', label: 'Iceberg on Google Cloud' },
             { type: 'doc', id: 'writers/iceberg/troubleshooting-local', label: 'Troubleshooting & Local Testing' },
