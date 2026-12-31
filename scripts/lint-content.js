@@ -96,6 +96,80 @@ function* proseLines(file, lines, bodyStart) {
   if (fence) add('error', file, fence.line, 'unclosed-fence', 'code fence is never closed')
 }
 
+// ---- docs pages outside the sidebar (issue #598) ----
+// A docs file that is not in sidebars.js is still served at its URL, so a post linking
+// to it sends readers to a page nobody maintains as a live page. This is a warning for
+// now, like the other existing-debt rules: posts and connector pages still link such
+// pages today, and retiring each one needs a decision per page. Once those links are
+// gone, flip posts to errors so new ones fail the lint (they already fail --strict).
+const normalizeDocRoute = (route) =>
+  route.replace(/[#?].*$/, '').replace(/\.mdx?$/, '').replace(/\/index$/, '').replace(/\/$/, '') || '/docs'
+
+// Doc ids listed in sidebars.js. Membership is compared by id, not by an
+// inferred route: a page whose frontmatter slug differs from its id (for
+// example integrations/engines/clickhouse served at /docs/integrations/clickhouse)
+// is still in the sidebar. Entries come in two shapes: { type: 'doc', id: '...' }
+// objects and bare strings standing alone as array items ('community/contributing').
+// The file is read as text rather than loaded, so this also picks up ids from
+// every sidebar it defines.
+const sidebarIds = new Set()
+{
+  const sidebars = path.join(ROOT, 'sidebars.js')
+  if (fs.existsSync(sidebars)) {
+    const text = fs.readFileSync(sidebars, 'utf8')
+    for (const m of text.matchAll(/\bid:\s*['"]([^'"]+)['"]/g)) sidebarIds.add(m[1])
+    for (const m of text.matchAll(/^\s*['"]([^'"]+)['"],?\s*$/gm)) sidebarIds.add(m[1])
+  }
+}
+
+// route -> { id, unlisted, route } for every docs file, so a link to a page that
+// does not exist at all is left to the broken-link check instead of being
+// reported here. docFiles is the same set keyed by doc id, for resolving
+// relative .md/.mdx links through the slug-aware route.
+const docRoutes = new Map()
+const docFiles = new Map()
+for (const file of walk(path.join(ROOT, 'docs'))) {
+  const id = path.relative(path.join(ROOT, 'docs'), file).split(path.sep).join('/').replace(/\.mdx?$/, '')
+  if (id.startsWith('shared/') || id.startsWith('drafts/')) continue
+  // Docusaurus excludes _*.md/_*.mdx from the docs build, so they are not
+  // published pages a link can send readers to.
+  if (path.basename(file).startsWith('_')) continue
+  const { fm } = parse(file)
+  if (fm && fm.draft === true) continue
+  let route = `/docs/${id}`
+  if (fm && typeof fm.slug === 'string' && fm.slug) {
+    route = fm.slug.startsWith('/') ? `/docs${fm.slug}` : path.posix.join('/docs', path.posix.dirname(id), fm.slug)
+  }
+  const doc = { id, unlisted: Boolean(fm && fm.unlisted === true), route: normalizeDocRoute(route) }
+  docRoutes.set(doc.route, doc)
+  docFiles.set(id, doc)
+}
+
+/** Yields the /docs routes a line links to: markdown links, href attributes, absolute
+ * olake.io links, and relative .md/.mdx paths resolved against the linking file. */
+function* docLinksIn(file, ln) {
+  // Markdown links may carry a title: [x](/docs/foo "Title"). href may be a
+  // plain attribute or a JSX expression: href="/docs/foo", href={"/docs/foo"}.
+  for (const m of ln.matchAll(/\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)|href\s*=\s*(?:\{\s*)?["']([^"'\s]+)["']/g)) {
+    const url = m[1] || m[2]
+    if (!url) continue
+    const absolute = /^(?:https:\/\/olake\.io)?(\/docs(?:\/[^#?\s]*)?)/.exec(url)
+    if (absolute) {
+      yield normalizeDocRoute(absolute[1])
+    } else if (/\.mdx?(?:[#?]|$)/.test(url) && !/^[a-z]+:/i.test(url)) {
+      const target = path.resolve(path.dirname(file), url.replace(/[#?].*$/, ''))
+      const rel = path.relative(path.join(ROOT, 'docs'), target)
+      if (rel.startsWith('..')) continue
+      // Resolve through the doc map so a relative link to a page with a
+      // custom slug is checked against the route it is actually served at.
+      // Files that are not published docs (missing, draft, shared, _partial)
+      // are not in the map and stay with the broken-link check.
+      const doc = docFiles.get(rel.split(path.sep).join('/').replace(/\.mdx?$/, ''))
+      if (doc) yield doc.route
+    }
+  }
+}
+
 function lintMarkdown(file, kind) {
   const { fm, fmError, lines, bodyStart } = parse(file)
   const rel = path.relative(ROOT, file)
@@ -104,6 +178,10 @@ function lintMarkdown(file, kind) {
     add('error', file, 1, 'frontmatter-yaml', `frontmatter is not valid YAML: ${fmError}`)
     return { fm: null }
   }
+
+  // Unpublished sources (shared partials, drafts) are not served, so links
+  // in them do not send readers anywhere; leave them out of that rule below.
+  const unpublished = /^docs\/(shared|drafts)\//.test(rel) || Boolean(fm && fm.draft === true)
 
   // ---- legacy MDX 1 syntax (strict MDX): these break silently or fail to compile ----
   let h1 = 0
@@ -136,6 +214,21 @@ function lintMarkdown(file, kind) {
     }
     if (/https:\/\/olake\.io\/(?:docs|blog|customer-stories|learn|compare)\//.test(ln) && !/^\s*(?:import|export)\b/.test(ln)) {
       add('warn', file, no, 'self-link', 'absolute olake.io link: prefer a relative /path/')
+    }
+    if (sidebarIds.size && !unpublished && !/^\s*(?:import|export)\b/.test(ln)) {
+      for (const route of docLinksIn(file, noInline)) {
+        if (route === '/docs' || route.startsWith('/docs/category/')) continue
+        const target = docRoutes.get(route)
+        if (!target || sidebarIds.has(target.id)) continue
+        if (kind === 'doc' && target.id === rel.replace(/^docs\//, '').replace(/\.mdx?$/, '')) continue
+        add(
+          'warn',
+          file,
+          no,
+          'non-sidebar-doc-link',
+          `links ${route}/, a docs page that is not in the sidebar${target.unlisted ? ' (unlisted)' : ''}: link a sidebar page instead, or add the page to sidebars.js`
+        )
+      }
     }
     if (kind === 'post' && /<h1[\s>]/i.test(noInline)) {
       add('error', file, no, 'second-h1', 'second H1 (<h1>): the page title comes from the front matter; use "##" or an <h2>')
