@@ -200,6 +200,7 @@ The form shows **Enable CDC** as not supported. That is expected: the topic is t
 | Threads Equal Total Partitions | When `true`, the number of consumer thread is equal to total number of partitions for most optimal parallel processing, and value in `Max Threads` field is ignored. When `false`, consumer threads are set to the `Max Threads` value. | `true` (default)      |
 | Max Threads                    | Maximum number of parallel threads for processing or syncing data.                                                                                                            | `3`           |
 | Retry Count                    | Number of retry attempts for establishing sync with exponential backoff.                                                                                                      | `3`           |
+| Client Rack                    | Rack or availability zone (AZ) OLake Go runs in. It must match `broker.rack` of the brokers in that location. If empty, OLake Go reads from the partition leader. See [Read from the Closest Replica](#read-from-the-closest-replica). | `use1-az1`    |
 
 ### 3. Test Connection
 
@@ -240,6 +241,7 @@ An example `source.json` file will look like this:
 | backoff_retry_count   | Number of retry attempts for establishing sync with exponential backoff.                                                                                                      | `3`                                                                                                       | INTEGER |
 | schema_registry `Optional` | If schema registry is configured, at least schema registry `endpoint` has to be provided. If authentication is also present, then either authenticate using `username` and `password` or `bearer_token`. For Avro and JSON Schema topics in Confluent wire format, schema registry is mandatory. The registry must be reachable from OLake Go, or `check` fails.   | `"schema_registry": {`<br/>`  "endpoint": "http://localhost:8081",`<br/>`  "username": "dummy",`<br/>`  "password": "dummy-password"`<br/>`}` | OBJECT |
 | topic_pattern | Regular expression to filter which Kafka topics are discovered during source setup. Use this to include only topics matching a naming pattern, or exclude specific topics from discovery. If left blank, all topics are discovered. | `^orders-.*` - Only topics starting with `orders-` are discovered <br/> `^(?!orders-).+` - Topics that do not start with `orders-` are discovered <br/> `^(?=.*order)(?=.*product).+$` - Discovers topics with `order` and `product` in the name | STRING |
+| client_rack | Rack or availability zone (AZ) OLake Go runs in. It must match `broker.rack` of the brokers in that location. If empty, OLake Go reads from the partition leader. See [Read from the Closest Replica](#read-from-the-closest-replica). | `"use1-az1"` | STRING |
 
 Similarly, `destination.json` file can be created inside this folder. For more information, see destination documentation.
 
@@ -299,6 +301,23 @@ OLake Go provides flexibility in how message values are stored:
 - **Normalization = `true`**: Each top-level field of the message value becomes a column in the destination table. Nested objects and arrays stay JSON strings in their column. This makes querying individual fields easier.
   
 - **Normalization = `false`** (the default): The whole record, including the `_kafka_*` fields, is stored as one JSON string in the `data` column.
+
+### Read from the Closest Replica
+
+By default, OLake Go reads each partition from its leader. When the leader is in another AZ, your cloud provider may charge for the transfer. Set `client_rack` (**Client Rack** in OLake UI) to read from a replica in the same AZ instead.
+
+Requirements:
+- **OLake Go version**: v1.3.3 or later.
+- **Broker rack**: `broker.rack` must be set on the Kafka brokers in the same zone as OLake Go, with the same value as `client_rack` (for example, `use1-az1`). Amazon MSK sets it by default to the AZ ID (`use1-az1`), not the AZ name (`us-east-1a`).
+- **In-sync replica**: The brokers in that zone must hold an in-sync (up-to-date) replica of each partition to be synced. Partitions without one are read from their leader.
+- **Replica selector**: `replica.selector.class` must be set to `org.apache.kafka.common.replica.RackAwareReplicaSelector` on all brokers. The partition leader uses it to direct OLake Go to the replica in its zone, and any broker can become a leader.
+- **OLake Go placement**: OLake Go must run in the zone set in `client_rack`, as a Docker container or a Kubernetes pod. For Docker, use a host in that zone. For Kubernetes, use `nodeSelector` to keep the sync pod there: see [JobID-Based Scheduling](/docs/install/kubernetes#jobid-based-scheduling).
+
+If no replica matches, OLake Go reads from the leader and the sync still works. The sync log names the rack each partition is read from: `INFO` when it is `client_rack`, `WARN` when it is not.
+
+:::warning[Broker goes down mid-sync]
+If the broker OLake Go is reading from goes down mid-sync, OLake Go starts reading from the partition leader and logs a `WARN`.
+:::
 
 ---
 
