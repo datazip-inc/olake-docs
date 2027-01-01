@@ -8,13 +8,14 @@ import CTAButton from '../../components/webinars/CTAButton'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.SHIVJI_KUMAR_JHA, HOSTS.SAURABH_KUMAR_OJHA, HOSTS.AKSHAY_KUMAR_SHARMA]
+const webinar = getWebinarById('w-9-clickhouse-iceberg-workshop')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'ClickHouse Iceberg Workshop: Read & Write Data',
+    title: webinar.title,
     summary:
       "In this seminar we discussed ClickHouse's experimental Iceberg support and how open table formats are revolutionizing data engineering workflows. This hands-on session demonstrated unified lakehouse architectures with cross-engine compatibility."
   }
@@ -28,11 +29,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='G4egXodf4DM' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='August 28, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='11:00 AM EST, 08:30 PM IST'
         duration='60 mins'
         summary={webinarData.summary}

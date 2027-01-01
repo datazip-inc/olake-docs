@@ -6,13 +6,14 @@ import WebinarOverview from '../../components/webinars/WebinarOverview'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.BRENNA_BUUCK]
+const webinar = getWebinarById('w-15-iceberg-for-beginners-minio')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Apache Iceberg for Beginners: Build a Lakehouse Anywhere ft. MinIO',
+    title: webinar.title,
     summary:
       'Apache Iceberg explained for beginners: what a data lakehouse is, how Iceberg tables and the Iceberg REST catalog work, and how to run a high-performance lakehouse on cloud, on-prem, or hybrid infrastructure. In this OLake Community Call, Brenna Buuck, Developer Evangelist at MinIO and a data engineer for 11 years, covers the foundations of building Apache Iceberg data platforms, based on her work with teams running Iceberg lakehouses in production.'
   }
@@ -26,11 +27,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='ayoF9cu1ji0' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='September 22, 2026'
+        date={webinar.overviewDate ?? webinar.date}
         time='On-demand'
         duration='50 mins'
         summary={webinarData.summary}

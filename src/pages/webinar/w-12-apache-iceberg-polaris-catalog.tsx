@@ -8,13 +8,14 @@ import CTAButton from '../../components/webinars/CTAButton'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.ALEX_MERCED, HOSTS.AKSHAY_KUMAR_SHARMA]
+const webinar = getWebinarById('w-12-apache-iceberg-polaris-catalog')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Iceberg + Polaris: Breaking Catalog Vendor Lock-in',
+    title: webinar.title,
     summary:
       "This session explores the evolution of metadata catalogs in the lakehouse era, the challenges organizations face with traditional solutions, and why open catalog standards are critical for interoperability. The focus will be on Apache Polaris, an Iceberg-native, open catalog designed to eliminate vendor lock-in and standardize metadata access. Attendees will gain both foundational understanding and technical insights into Polaris's architecture, setup flow, and adoption journey."
   }
@@ -28,11 +29,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='dXy09gmo5O0' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='October 9, 2025'
+        date={webinar.overviewDate ?? webinar.date}
         time='8:00 AM PST, 8:30 PM IST'
         duration='60 mins'
         summary={webinarData.summary}

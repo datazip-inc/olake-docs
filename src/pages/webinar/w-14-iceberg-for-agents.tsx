@@ -6,13 +6,14 @@ import WebinarOverview from '../../components/webinars/WebinarOverview'
 import YouTubeEmbed from '../../components/webinars/YouTubeEmbed'
 
 import React from 'react'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.ANDREW_MADSON, HOSTS.HARSHA_KALBALIA]
+const webinar = getWebinarById('w-14-iceberg-for-agents')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'Iceberg for Agents: Building AI-Ready Data Pipelines',
+    title: webinar.title,
     summary:
       "AI agents fail in production because they're overwhelmed with data but starved for context. LLM models aren't the problem. The bottleneck is the data stack: fragmented silos, inconsistent definitions, and logic hidden in tribal knowledge. Agents need structured, reliable, and interpretable context—not just data access. In this session, we'll show how Apache Iceberg becomes the backbone of AI-ready pipelines. You'll learn how to elevate your Iceberg implementation from a storage format to a live context layer that powers structured retrieval-augmented generation (RAG), schema-aware agents, and autonomous reasoning grounded in truth."
   }
@@ -26,11 +27,11 @@ const WebinarPage = () => {
       breadcrumb='webinar'
     >
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='duOEjA8P2Qo' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
       </div>
 
       <WebinarOverview
-        date='January 8, 2026'
+        date={webinar.overviewDate ?? webinar.date}
         time='8:30 PM IST'
         duration='60 mins'
         summary={webinarData.summary}

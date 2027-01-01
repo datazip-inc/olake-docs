@@ -5,13 +5,14 @@ import WebinarCTA from '../../components/webinars/WebinarCTA'
 import WebinarOverview from '../../components/webinars/WebinarOverview'
 import React from 'react'
 import YouTubeEmbed from '@site/src/components/webinars/YouTubeEmbed'
-import { HOSTS } from '../../data/webinarHosts'
+import { getWebinarById, getWebinarHosts } from '../../data/webinars'
 
-const hosts = [HOSTS.VARUN_BAINSLA, HOSTS.ROHAN_KHAMESHRA, HOSTS.HARSHA_KALBALIA]
+const webinar = getWebinarById('w-1-intro-iceberg')
+const hosts = getWebinarHosts(webinar)
 
 const WebinarPage = () => {
   const webinarData = {
-    title: 'A Journey into Data Lake: Introducing Apache Iceberg',
+    title: webinar.title,
     summary:
       'Learn how to set up OLAP system/platform for analysis from NoSQL Databases (MongoDB & DynamoDB) using Apache Iceberg.'
   }
@@ -29,13 +30,13 @@ const WebinarPage = () => {
       />
 
       <div className='flex justify-center'>
-        <YouTubeEmbed videoId='TO2W-5cTI6I' className='max-w-6xl' />
+        <YouTubeEmbed videoId={webinar.videoId} className='max-w-6xl' />
 
         {/* comming soon */}
       </div>
 
       <WebinarOverview
-        date='October 03, 2024'
+        date={webinar.overviewDate ?? webinar.date}
         time='08:30 PM - 09:30 PM IST'
         duration='1 hours'
         summary={webinarData.summary}

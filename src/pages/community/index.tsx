@@ -29,6 +29,7 @@ import PageHero from '@site/src/components/community/lakeside/PageHero'
 import { StatBand, SubHeading } from '@site/src/components/community/lakeside/primitives'
 import LazyComponent from '../../components/LazyComponent'
 import WebinarGrid from '../../components/webinars/WebinarGrid'
+import { getWebinarsByKind } from '../../data/webinars'
 
 const CommunityIndexPage = () => {
   const { siteConfig } = useDocusaurusContext()
@@ -139,116 +140,7 @@ const CommunityIndexPage = () => {
     { id: 'breadcrumb', data: breadcrumbSchema }
   ]
 
-  const communityMeets = [
-    {
-      title: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
-      subtitle:
-        'The OLake engineering team walks through OLake Go v1.0: Streams V2, GitOps and Kafka upsert for Apache Iceberg, with live demos of GitOps and Kafka upsert, plus snapshot expiry in OLake Fusion.',
-      route: '/webinar/w-16-olake-go-v1-release',
-      img: `/img/webinars/w-16-olake-go-v1-release.webp`,
-      alt: 'OLake Go v1.0 Release Webinar: Streams V2, GitOps, Kafka Upsert & Snapshot Expiry',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '26 November 2026'
-    },
-    {
-      title: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
-      subtitle:
-        'Spark, Snowflake, Athena and Databricks each support different Iceberg delete formats. Ankit Sharma, Lead Engineer at OLake, explains equality deletes, position deletes and deletion vectors, and demos Postgres CDC into Snowflake Horizon with the same table queried from Snowflake and Spark.',
-      route: '/webinar/w-17-iceberg-deletes-write-once-query-anywhere',
-      img: `/img/webinars/w-17-iceberg-deletes-write-once-query-anywhere.webp`,
-      alt: 'OLake 11th Community Meetup: Write Once, Query Anywhere? Apache Iceberg Deletes',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '15 October 2026'
-    },
-    {
-      title: 'OLake 10th Community Meetup',
-      subtitle:
-        "OLake Community Call | Engineers, Contributors & What's Next. We're moving into double digits with these calls. We'll talk openly about where OLake is headed next, new integrations (S3, MSSQL, DB2), MOR→COW improvements, Kubernetes enhancements, and community highlights. Join us for an open discussion—questions, ideas, and feedback welcome.",
-      route: '/community/10th-community-meetup',
-      img: `/img/community/10th-olake-community-call.webp`,
-      alt: 'OLake 10th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '28 January 2026'
-    },
-    {
-      title: 'OLake 9th Community Meetup',
-      subtitle:
-        'Introducing Kafka-Powered CDC Pipelines and Smarter Ingestion Controls Across the Open Lakehouse. Join us to explore Kafka support, smarter sync management, simplified Iceberg destination handling, and secure connectivity options.',
-      route: '/community/9th-community-meetup',
-      img: `/img/community/9th-olake-community-call.webp`,
-      alt: 'OLake 9th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '12 November 2025'
-    },
-    {
-      title: 'OLake 8th Community Meetup',
-      subtitle:
-        "Join us for an end-to-end demo of OLake's latest features, showcasing the Oracle connector, filtering capabilities, incremental sync, and Helm deployment within the OLake UI.",
-      route: '/community/8th-community-meetup',
-      img: `/img/community/8th-olake-community-call.webp`,
-      alt: 'OLake 8th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '29 August 2025'
-    },
-    {
-      title: 'OLake 6th Community Meetup',
-      subtitle:
-        "Join us for a real-world production story from PhysicsWallah showcasing their migration from Redshift to Iceberg-based lakehouse, and explore OLake's roadmap including Golang architecture, upcoming UI, and SMT transformations.",
-      route: '/community/6th-community-meetup',
-      img: `/img/community/6th-community-meetup-cover.webp`,
-      alt: 'OLake 6th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '28 April 2025'
-    },
-    {
-      title: 'OLake 5th Community Meetup',
-      subtitle:
-        'Join us for a showcase of new features including Apache Iceberg as a destination for AWS S3 and local setups, MongoDB to Iceberg sync capabilities, upcoming MySQL and Postgres sync features, and performance improvements with 2-3x faster syncs.',
-      route: '/community/5th-community-meetup',
-      img: `/img/community/5th-community-meetup-cover.webp`,
-      alt: 'OLake 5th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '27 March 2025'
-    },
-    {
-      title: 'OLake 4th Community Meetup',
-      subtitle:
-        'Join us for updates on recent developments including faster target writer for normalization, new stats file for performance metrics, Docker Compose for MongoDB replica sets, Split Vector Strategy, and Iceberg Writer development with schema evolution.',
-      route: '/community/4th-community-meetup',
-      img: `/img/community/4th-community-meetup-cover.webp`,
-      alt: 'OLake 4th Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '28 February 2025'
-    },
-    {
-      title: 'OLake 3rd Community Meetup',
-      subtitle:
-        "Join us for updates on new features including parquet writer, MongoDB 2.0 connector, Apache Iceberg Writer integration, Postgres Writer development, and a comprehensive demo of OLake's CLI functionality with MongoDB to S3 syncing.",
-      route: '/community/3rd-community-meetup',
-      img: `/img/community/3rd-community-meetup-cover.webp`,
-      alt: 'OLake 3rd Community Meetup',
-      status: 'archived',
-      button: 'secondary',
-      CTA: 'Watch Now',
-      date: '13 February 2025'
-    }
-  ]
+  const communityMeets = getWebinarsByKind('meetup')
 
   const channels = [
     {
